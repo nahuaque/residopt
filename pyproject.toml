@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Residual compilation prototype for robust optimization models"
 readme = "README.md"
 requires-python = ">=3.13"
+license = "MIT"
 dependencies = [
     "cvxpy>=1.9.2",
     "numpy>=2.0",

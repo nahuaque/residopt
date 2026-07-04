@@ -131,3 +131,10 @@ The prototype is intentionally small. It exposes the core research loop from
 `docs/ResidualCompilation.pdf`: match robust atoms, emit deterministic conic
 constraints with a certificate, and keep enough cost metadata to decide when an
 atom should stay behind a pessimizing oracle instead of being compiled.
+
+License
+-------
+
+Code and project support files are licensed under the MIT License. The
+ResidualCompilation paper is licensed under Creative Commons Attribution 4.0
+International (CC BY 4.0). See `LICENSE` for the artifact-specific terms.
