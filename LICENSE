@@ -5,8 +5,8 @@ This repository uses artifact-specific licensing:
 
 - Source code and project support files are licensed under the MIT License.
 - The paper `docs/ResidualCompilation.tex` and rendered paper artifacts derived
-  from it, including `docs/ResidualCompilation.pdf`, are licensed under the
-  Creative Commons Attribution 4.0 International License (CC BY 4.0):
+  from it, including the Zenodo PDF, are licensed under the Creative Commons
+  Attribution 4.0 International License (CC BY 4.0):
   https://creativecommons.org/licenses/by/4.0/
 
 Code License: MIT

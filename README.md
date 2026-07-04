@@ -4,6 +4,8 @@ residopt
 First-cut research prototype for residual compilation of robust optimization
 atoms into solver-facing CVXPY models.
 
+Paper: [Residual Compilation (Zenodo PDF)](https://zenodo.org/records/21197063/files/ResidualCompilation.pdf?download=1)
+
 Implemented templates:
 
 - Ellipsoidal linear support constraints as exact SOCP certificates.
@@ -128,7 +130,7 @@ working map of nearby robust-optimization modeling, compiler, and oracle-method
 prior art.
 
 The prototype is intentionally small. It exposes the core research loop from
-`docs/ResidualCompilation.pdf`: match robust atoms, emit deterministic conic
+the Residual Compilation paper: match robust atoms, emit deterministic conic
 constraints with a certificate, and keep enough cost metadata to decide when an
 atom should stay behind a pessimizing oracle instead of being compiled.
 
