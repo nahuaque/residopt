@@ -75,8 +75,8 @@ speedup but selective compilation: decide which atoms to rewrite, which to
 leave to pessimizing oracles, and how to combine them soundly. We develop
 compiler targets for Wasserstein duals, divergence duals, ellipsoidal support
 functions, and quadratic uncertainty certificates, then report a prototype
-methodology and benchmark evidence for the cost model underlying partial
-compilation.
+methodology and prototype-scale synthetic benchmark evidence for the cost model
+underlying partial compilation.
 \end{abstract}
 
 \tableofcontents
@@ -145,6 +145,9 @@ partial compilation: compile cheap exact atoms, leave expensive or
 ill-structured atoms to oracle/cutting-plane methods, and choose by an explicit
 cost model.
 \end{enumerate}
+The categorical comparison explains why the residual envelope exists; the
+certificate layer determines whether using it is exact, conservative, or merely
+relaxed.
 
 \paragraph{Scope.}
 Residual compilation does not make hard problems easy in general. It moves the
@@ -255,6 +258,12 @@ $+\infty-(+\infty)$ is not ordinary arithmetic; as a residuum it is
 $-\infty$. These conventions are what make $+\infty$-valued indicators behave
 correctly: points outside an uncertainty set contribute $-\infty$ to a
 supremum.
+
+We use extended addition only in residuated normal forms. Ambiguous endpoint
+sums such as $+\infty+(-\infty)$ are not evaluated as ordinary arithmetic. In
+compiler templates, expressions are first reduced through $p\dotminus q$ or
+through a support/dual certificate, after which the emitted finite or conic
+model contains no ambiguous endpoint arithmetic.
 \end{definition}
 
 In $\Rmin$, the two Kan actions become the familiar formulas
@@ -297,9 +306,10 @@ Pointwise, this is the map
 \]
 In $\Rmin$, if
 \[
-\Phi_x(a,b):=P(a,b)-Q(b,x)+F(a),
+\Phi_x(a,b):=(P(a,b)\dotminus Q(b,x))+F(a),
 \]
-then $\chi_{F,x}$ is the usual weak minimax inequality
+with ordinary subtraction in the finite-valued case, then $\chi_{F,x}$ is the
+usual weak minimax inequality
 \[
 \sup_b\inf_a\Phi_x(a,b)\le \inf_a\sup_b\Phi_x(a,b).
 \]
@@ -372,12 +382,25 @@ closedness, and Fubini for ends,
 \int_b\int_c[Q(b,c)\otimes S(c,x),P(a,b)].
 \end{aligned}
 \]
-Since $[-,P(a,b)]$ sends the coend defining $(Q;S)(b,x)$ to the corresponding
-end, the last display is
+Since tensoring preserves colimits separately, the contravariant internal hom
+$[-,P(a,b)]$ sends the coend defining $(Q;S)(b,x)$ to the corresponding end:
+\[
+\left[\int^{c}Q(b,c)\otimes S(c,x),P(a,b)\right]
+\cong
+\int_c[Q(b,c)\otimes S(c,x),P(a,b)].
+\]
+Thus the last display is
 \[
 \int_b[(Q;S)(b,x),P(a,b)]=((Q;S)\resid P)(a,x).
 \]
 \end{proof}
+
+Operationally, \Cref{prop:residual-composition} says that nested uncertainty
+penalties can be normalized before template matching. If $Q$ and $S$ are both
+support-function-type uncertainty weights, their composite $Q;S$ is the single
+uncertainty weight whose residual is obtained by one support calculation.
+Certificate labels then attach to the normalized composite residual rather
+than to a syntactic nesting.
 
 \begin{remark}[Scope of composition]
 \Cref{prop:residual-composition} concerns sequentially composed uncertainty
@@ -426,6 +449,8 @@ are finite-valued, and define
 \[
 \Phi_x(a,b):=P(a,b)-Q(b,x)+F(a).
 \]
+Here subtraction is ordinary finite arithmetic. We use the version of Sion's
+theorem in which the compact side is the maximizing variable $B$.
 Assume, in compiler-facing form, that for each $x$ the function
 $F(\cdot)+P(\cdot,b)$ is convex and lower semicontinuous for every $b$;
 $P(a,\cdot)$ is concave and upper semicontinuous for every $a$; and
@@ -440,6 +465,9 @@ Equivalently,
 =
 \inf_{a\in A}\sup_{b\in B}\Phi_x(a,b).
 \]
+This is an equality of extended scalar values. It does not assert attainment in
+$A$; solver-facing attainment requires the usual coercivity, level-compactness,
+or explicit compact-domain hypotheses on the decision side.
 \end{theorem}
 
 \begin{proof}
@@ -461,6 +489,14 @@ hypotheses. In the conic examples below, the support-function or S-lemma
 residual is computed directly, after which the compiled problem is an ordinary
 SOCP or SDP.
 \end{remark}
+
+\paragraph{Two exactness layers.}
+The compiler uses two exactness notions. \BC{}/Sion exactness certifies exchange
+of an existential and universal aggregation. Template exactness certifies
+equality between a robust atom and its emitted residual epigraph. Sections
+\ref{sec:transport-divergence}--\ref{sec:s-lemma} mostly use template
+exactness; \Cref{thm:sion} explains when an exact residual also preserves a
+surrounding minimax alternation.
 
 \section{Compiler Certificates and Residual Templates}
 \label{sec:certificates}
@@ -539,14 +575,20 @@ Thus the projection of the compiled feasible set is exactly the robust feasible
 set. Exact objective epigraph representation then preserves the optimal value.
 \end{proof}
 
-\begin{proposition}[Certificate label propagation]
+\begin{proposition}[Certificate label propagation in monotone contexts]
 \label{prop:certificate-propagation}
-Suppose two residual rewrites are composed in the sense of
-\Cref{prop:residual-composition}. If both component certificates are exact, the
-composite certificate is exact. If at least one component is an upper envelope
-and none is unsound, the composite certificate is an upper envelope. If a
-component is a relaxation, the composite certificate is a relaxation relative to
-the declared relaxed uncertainty set or payload.
+Suppose residual rewrites are composed in the sense of
+\Cref{prop:residual-composition} and then inserted into a compiler context
+$\mathcal C[-]$ that is monotone in the scalar residual value:
+\[
+R\le\widehat R\quad\Longrightarrow\quad
+\mathcal C[R]\le\mathcal C[\widehat R].
+\]
+If both component certificates are exact, the composite certificate is exact.
+If at least one component is an upper envelope and all nonexact rewrites are
+certified in monotone positions, the composite certificate is an upper
+envelope. If a component is a relaxation, the composite certificate is a
+relaxation relative to the declared relaxed uncertainty set or payload.
 \end{proposition}
 
 \begin{proof}
@@ -556,10 +598,16 @@ Use the ordered label set
 \]
 where relaxation is interpreted relative to its declared modified model.
 Composition takes the maximum label. Equality composed with equality remains
-equality; a one-sided inequality $R\le\widehat R$ remains one-sided by
-monotonicity of the residual operations; and a relaxation label continues to
-refer to the declared relaxed uncertainty set or payload.
+equality. A certified one-sided scalar inequality $R\le\widehat R$ remains
+one-sided after insertion into the monotone context $\mathcal C[-]$. A
+relaxation label continues to refer to the declared relaxed uncertainty set or
+payload.
 \end{proof}
+
+If a rewrite changes a raw weight in a contravariant residual slot, a pointwise
+inequality on that weight is not enough. The compiler must first certify the
+induced scalar residual inequality $R\le\widehat R$ and then propagate the
+label only through monotone contexts.
 
 The compiler therefore needs residual templates. \Cref{tab:residual-templates}
 records the ones used here and several adjacent cases. The third column is the
@@ -633,6 +681,28 @@ dual slope and transport geometry are sharp for the payload. These details
 determine whether \Cref{thm:compiler-soundness} certifies equivalence or only
 conservativeness.
 
+\begin{example}[Compiler output records]
+An exact ellipsoidal support atom may be emitted as
+\[
+\bigl(
+R(x)=\rho\|q\|_2-\gamma(x),\
+C^\top q=s(x),\
+\rho\|q\|_2\le\gamma(x),\
+\mathrm{label}=\mathrm{exact}
+\bigr).
+\]
+A Wasserstein Lipschitz shortcut may be emitted as
+\[
+\bigl(
+\widehat R(a)=\mathbb E_{\widehat\mu}[h_a]+\rho\,\Lip(h_a),\
+R(a)\le\widehat R(a),\
+\mathrm{label}=\mathrm{upper}
+\bigr),
+\]
+unless the compiler also verifies the transport sharpness conditions needed for
+exactness.
+\end{example}
+
 \section{Wasserstein and Divergence Residuals}
 \label{sec:transport-divergence}
 
@@ -694,6 +764,13 @@ in \citet{GaoKleywegt2016,BlanchetMurthy2019}. On a compact space the compiler
 should still record this as an upper envelope unless those sharpness conditions
 are verified.
 
+If $a\mapsto h_a(\xi)$ is convex for each $\xi$, then
+\[
+a\mapsto \sup_{\mu\in\mathcal U_\rho}\mathbb E_\mu[h_a]
+\]
+is convex. The Kantorovich dual epigraph is therefore solver-friendly whenever
+the inner supremum in the dual preserves convexity in $a$.
+
 \subsection{\texorpdfstring{$f$}{f}-divergence balls}
 
 Let $f:[0,\infty)\to\R\cup\{+\infty\}$ be convex, lower semicontinuous, with
@@ -747,6 +824,11 @@ scalar variables $\eta$ and $\lambda$ are the Lagrange multipliers for the
 divergence budget and probability normalization.
 \end{proof}
 
+The emitted cone family depends on $f^*$. KL-type divergences typically emit
+exponential-cone epigraphs, $\chi^2$-type divergences often emit SOC or
+quadratic epigraphs, and a generic $f$ emits a convex-dual certificate without
+necessarily yielding a standard conic form.
+
 \section{Ellipsoidal Residuals and SOCP Compilation}
 \label{sec:ellipsoid}
 
@@ -782,6 +864,17 @@ Set $u=Cb$. Then
 \]
 by Cauchy--Schwarz.
 \end{proof}
+
+For the shifted ellipsoid
+\[
+\mathcal E(\bar b,C,\rho):=\{b:\|C(b-\bar b)\|_2\le\rho\},
+\]
+the corresponding support template is
+\[
+\sup_{b\in\mathcal E(\bar b,C,\rho)}\langle s,b\rangle
+=
+\langle s,\bar b\rangle+\rho\|C^{-T}s\|_2.
+\]
 
 \subsection{Objective residual}
 
@@ -824,6 +917,9 @@ P(a,b)=\iota_{\{z:z\le\gamma(a)\}}(\langle s(a),b\rangle),
 \qquad
 Q(b)=\iota_{\mathcal E(C,\rho)}(b).
 \]
+This indicator payload is a feasibility encoding: satisfied inequalities
+contribute zero cost, while violated inequalities contribute $+\infty$ and are
+excluded by the min-plus envelope.
 By \Cref{lem:ellipsoid-support}, the compiled constraint is
 \[
 \boxed{\quad
@@ -923,6 +1019,7 @@ We want an epigraph for
 Assume $C^\top C\succ0$ and $\rho>0$. Then the ellipsoid has nonempty interior
 and Slater holds, since $b=0$ satisfies
 $\rho^2-b^\top C^\top Cb>0$.
+Here $C$ and $\rho$ are fixed data.
 For fixed $a$, the epigraph condition
 \[
 \sup_{\|Cb\|_2\le\rho}
@@ -937,7 +1034,9 @@ is equivalent to the existence of $\lambda\ge0$ such that
 \succeq0.
 \]
 If $H(a),s(a),r(a)$ depend affinely on the outer variables, this is an SDP
-epigraph.
+epigraph because $\lambda$ multiplies only the fixed matrix $C^\top C$ and the
+fixed scalar $\rho^2$. If $C$ or $\rho$ depend on the outer variables, the LMI
+need not be affine and the emitted certificate may cease to be convex.
 \end{proposition}
 
 \begin{proof}
@@ -1130,6 +1229,30 @@ $R_i(x^k)=\sup_{b\in U_i}\phi_i(x^k,b)$.
 compiled certificates and oracle certificates.
 \item Otherwise add violated cuts or scenarios and re-solve the master.
 \end{enumerate}
+
+\begin{proposition}[Hybrid certificate soundness]
+\label{prop:hybrid-soundness}
+Suppose atoms in $I_{\mathrm{conic}}$ have exact conic certificates, atoms in
+$I_{\mathrm{env}}$ have upper-envelope certificates, and each oracle call for
+$i\in I_{\mathrm{oracle}}$ returns either a valid violated cut for the robust
+atom or a certificate $R_i(x^k)\le\varepsilon_i$. If the master terminates at
+$x^k$ with every oracle atom certified as $R_i(x^k)\le\varepsilon_i$, then
+$x^k$ is robust feasible for all compiled and envelope atoms and is feasible up
+to $\max_i\varepsilon_i$ on the oracle atoms. If all oracle tolerances are zero,
+then $x^k$ is robust feasible for the original atoms; if the envelope
+certificates are also exact, the conic/envelope projection is exact rather than
+conservative.
+\end{proposition}
+
+\begin{proof}
+Exact conic atoms are feasible by \Cref{thm:compiler-soundness}. Upper-envelope
+atoms are conservative: enforcing $\widehat R_i(x)\le0$ implies
+$R_i(x)\le0$. Oracle-managed atoms are handled by their returned certificates:
+at termination $R_i(x^k)\le\varepsilon_i$ for each such atom. Taking the maximum
+oracle tolerance gives the stated approximate feasibility bound; setting all
+tolerances to zero gives ordinary robust feasibility.
+\end{proof}
+
 This contract makes the correctness status local to each piece: exact conic
 atoms preserve feasibility, upper envelopes are conservative, and oracle atoms
 carry the standard cutting-plane termination or approximation obligations.
@@ -1153,7 +1276,9 @@ The exact CSV snapshot behind \Cref{tab:benchmark-findings} is included with
 the repository as a benchmark artifact directory under \texttt{docs/}. The
 manifest in that directory lists the commands, seeds, and environment. The
 frozen runs used Python 3.13.1, CVXPY 1.9.2, CLARABEL 0.11.1, NumPy 2.5.0, and
-scikit-learn 1.9.0.
+scikit-learn 1.9.0. For archival reproducibility, the exact benchmark artifact
+used for \Cref{tab:benchmark-findings} should be deposited as a versioned
+release or Zenodo archive.
 
 Each benchmark row reports wall time, solver-reported core time, construction
 overhead, oracle time, objective and solution agreement, active robust
@@ -1181,6 +1306,16 @@ baseline counters.
 The current benchmark evidence is prototype-scale but exercises the core claim:
 compile-versus-oracle decisions are instance dependent along measurable axes,
 and a screened hybrid can make them without abandoning certificate discipline.
+Throughout the table,
+\[
+\mathrm{CoreRatio}:=\frac{T_{\mathrm{oracle,core}}}
+{T_{\mathrm{compiled,core}}},
+\qquad
+\mathrm{WallRatio}:=\frac{T_{\mathrm{oracle,wall}}}
+{T_{\mathrm{compiled,wall}}},
+\]
+so values above one mean compilation is faster and values below one mean the
+oracle baseline is faster. ``Uplift'' uses the same convention.
 
 \begin{center}
 \small
@@ -1250,6 +1385,11 @@ certificate selection: solve the nominal problem, pessimize once to estimate
 activity, compile near-active atoms that pass the cost rule, and return the rest
 as oracle-managed atoms with metadata for an outer cutting-plane loop. It does
 not yet solve that loop end to end.
+
+The decision-rule counts, 43/49 solver-core winners and 40/49 wall-time winners,
+are descriptive rather than inferential. They show that the cost model is
+executable and nontrivially predictive on the current synthetic suite, not that
+it generalizes across robust-optimization domains.
 
 Several limitations remain. The timings use CLARABEL through CVXPY, so solver
 choice and canonicalization overhead are material. The screen can be
@@ -1343,7 +1483,8 @@ The research prototype is available at
 \href{https://github.com/nahuaque/residopt}{github.com/nahuaque/residopt}.
 The frozen CSV snapshot used for the benchmark table, together with the run
 commands, solver versions, and seeds, is included in the benchmark artifact
-directory under \texttt{docs/}.
+directory under \texttt{docs/}. An archival versioned release or Zenodo deposit
+should accompany submission.
 
 \medskip
 \noindent\textbf{License.}
