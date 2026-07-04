@@ -24,6 +24,53 @@ Run tests:
 uv run python -m unittest discover -s tests
 ```
 
+Run the ellipsoid support benchmark:
+
+```bash
+uv run python benchmarks/ellipsoid_support.py
+```
+
+The benchmark reports median timing over repeated runs, build/solve/oracle
+timing splits, objective and solution gaps, final robust feasibility, and active
+robust constraint counts. `comp_solve` and `cut_solve` are CVXPY wall-clock
+solve calls; `comp_core` and `cut_core` are solver-reported core solve time.
+`comp_model` and `cut_model` expose CVXPY canonicalization/setup overhead, and
+`core_up` compares solver-core time plus oracle time rather than wall-clock
+modeling overhead.
+
+To generate the controlled uplift-vs-active-fraction sweep:
+
+```bash
+uv run python benchmarks/ellipsoid_support.py --suite activity --baseline eager --repeat 5
+```
+
+The activity suite uses curved disk constraints in a shared subspace so the
+target active fraction is reflected in the final robust solution. The default
+cut policy adds all violated cuts per round, which is the stronger cutting-plane
+baseline. To force a one-cut-at-a-time diagnostic:
+
+```bash
+uv run python benchmarks/ellipsoid_support.py --suite activity --baseline eager --cut-policy most_violated --repeat 5
+```
+
+Larger optional random cases are available with:
+
+```bash
+uv run python benchmarks/ellipsoid_support.py --suite scale --case m200_d50 --repeat 3
+```
+
+To test tolerance coupling in the oracle layer:
+
+```bash
+uv run python benchmarks/ellipsoid_support.py --case large --baseline eager --tolerance-sweep
+```
+
+The `req_inner` column reports the largest swept inner tolerance that passed the
+final robust feasibility check for that case and baseline. Rows with status
+`inner_verified_final_infeasible` are deliberately retained: they are cases where
+the oracle loop reported convergence at its inner tolerance but failed the final
+pessimization pass at the requested robust tolerance.
+
 The prototype is intentionally small. It exposes the core research loop from
 `docs/ResidualCompilation.pdf`: match robust atoms, emit deterministic conic
 constraints with a certificate, and keep enough cost metadata to decide when an
