@@ -11,6 +11,8 @@ Implemented templates:
 - Single quadratic payloads over ellipsoids as exact S-lemma SDP certificates.
 - Certificate labels and propagation: exact, upper envelope, relaxation, oracle.
 - A simple compile-or-oracle cost rule for partial compilation.
+- A screened hybrid compiler path that solves the nominal problem, compiles
+  near-active atoms, and leaves the rest behind oracle certificates.
 
 Run the Section 7-style robust conic regression example:
 
@@ -111,13 +113,17 @@ To validate the empirical decision rule on generated summary CSVs:
 
 ```bash
 uv run python benchmarks/decision_rule.py tmp/benchmarks/ellipsoid_smoke.csv tmp/benchmarks/ellipsoid_scale_m200.csv tmp/benchmarks/ellipsoid_activity.csv tmp/benchmarks/ellipsoid_amortization.csv tmp/benchmarks/quadratic_smoke.csv tmp/benchmarks/quadratic_scale.csv tmp/benchmarks/quadratic_activity_controlled.csv tmp/benchmarks/quadratic_grid.csv tmp/benchmarks/quadratic_amortization.csv --target core --out tmp/benchmarks/decision_rule_core_apriori_loso.csv
+uv run python benchmarks/decision_rule.py tmp/benchmarks/ellipsoid_smoke.csv tmp/benchmarks/ellipsoid_scale_m200.csv tmp/benchmarks/ellipsoid_activity.csv tmp/benchmarks/ellipsoid_amortization.csv tmp/benchmarks/quadratic_smoke.csv tmp/benchmarks/quadratic_scale.csv tmp/benchmarks/quadratic_activity_controlled.csv tmp/benchmarks/quadratic_grid.csv tmp/benchmarks/quadratic_amortization.csv --target wall --feature-set wall --out tmp/benchmarks/decision_rule_wall_features_loso.csv
 ```
 
 By default the validator uses deployable pre-baseline features and
-leave-one-suite-out validation; pass `--feature-set leaky` only for diagnostics.
+leave-one-suite-out validation. Use `--feature-set wall` for deployable
+modeling-overhead and cut-policy features; pass `--feature-set leaky` only for
+diagnostics.
 
 See `docs/BenchmarkAnalysis.md` for the current benchmark interpretation and
-reproduction commands.
+reproduction commands. See `docs/PriorArtSweep.md` for the working map of
+nearby robust-optimization modeling, compiler, and oracle-method prior art.
 
 The prototype is intentionally small. It exposes the core research loop from
 `docs/ResidualCompilation.pdf`: match robust atoms, emit deterministic conic

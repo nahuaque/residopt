@@ -31,7 +31,9 @@ class ResidualAtomTests(unittest.TestCase):
         x_value = np.array([0.3, -0.4])
         s_value = atom.S @ x_value + atom.s0
         gamma_value = float(atom.g @ x_value + atom.h)
-        expected = 3.0 * np.linalg.norm(np.linalg.solve(atom.C.T, s_value)) - gamma_value
+        expected = (
+            3.0 * np.linalg.norm(np.linalg.solve(atom.C.T, s_value)) - gamma_value
+        )
         self.assertAlmostEqual(atom.residual_value(x_value), expected)
 
         x = cp.Variable(2, name="x")
@@ -117,6 +119,46 @@ class ResidualAtomTests(unittest.TestCase):
         self.assertTrue(compiled.is_fully_compiled)
         self.assertEqual(compiled.certificates[0].strategy, Strategy.COMPILE)
 
+    def test_screened_compiler_compiles_only_nominally_active_atoms(self) -> None:
+        x = cp.Variable(1, name="x")
+        active_atom = EllipsoidSupportAtom(
+            atom_id="active",
+            C=np.eye(1),
+            rho=1.0,
+            S=np.zeros((1, 1)),
+            s0=np.array([1.0]),
+            g=np.zeros(1),
+            h=0.5,
+        )
+        inactive_atom = EllipsoidSupportAtom(
+            atom_id="inactive",
+            C=np.eye(1),
+            rho=1.0,
+            S=np.zeros((1, 1)),
+            s0=np.zeros(1),
+            g=np.zeros(1),
+            h=10.0,
+        )
+        solver = "CLARABEL" if "CLARABEL" in cp.installed_solvers() else None
+        compiled = ResidualCompiler().compile_screened_problem(
+            objective=cp.sum_squares(x),
+            x=x,
+            atoms=[active_atom, inactive_atom],
+            active_tolerance=1e-4,
+            robust_tolerance=1e-5,
+            solver=solver,
+        )
+
+        self.assertFalse(compiled.is_fully_compiled)
+        self.assertEqual(compiled.screened_active_count, 1)
+        self.assertEqual(compiled.screened_violated_count, 1)
+        self.assertEqual(compiled.certificates[0].strategy, Strategy.COMPILE)
+        self.assertEqual(compiled.certificates[1].strategy, Strategy.ORACLE)
+        self.assertEqual(compiled.screened_atoms[0].atom_id, "active")
+        self.assertTrue(compiled.screened_atoms[0].selected_for_compilation)
+        self.assertEqual(compiled.screened_atoms[1].atom_id, "inactive")
+        self.assertFalse(compiled.screened_atoms[1].active)
+
     def test_label_composition(self) -> None:
         self.assertEqual(
             compose_labels([CertificateLabel.EXACT, CertificateLabel.UPPER_ENVELOPE]),
@@ -129,9 +171,7 @@ class ResidualAtomTests(unittest.TestCase):
 
     def test_required_inner_tolerance_tracks_robust_tolerance(self) -> None:
         self.assertEqual(required_inner_tolerance(1e-5), 1e-5)
-        self.assertAlmostEqual(
-            required_inner_tolerance(1e-5, safety_factor=10.0), 1e-6
-        )
+        self.assertAlmostEqual(required_inner_tolerance(1e-5, safety_factor=10.0), 1e-6)
         with self.assertRaisesRegex(ValueError, "robust_tolerance"):
             required_inner_tolerance(0.0)
 

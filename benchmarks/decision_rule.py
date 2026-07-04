@@ -70,6 +70,40 @@ def expected_resolves(row: dict[str, str]) -> float:
     return max(1.0, parse_float(row, "workload_size", 1.0))
 
 
+def family_cone_score(row: dict[str, str]) -> float:
+    family = row_family(row)
+    m = max(1.0, parse_float(row, "m", 1.0))
+    d = max(1.0, parse_float(row, "d", 1.0))
+    if family == "quadratic":
+        return m * (d + 1.0) ** 3
+    return m * (d + 1.0) ** 2
+
+
+def modeling_overhead_score(row: dict[str, str]) -> float:
+    """A deployable proxy for canonicalization/setup cost."""
+
+    family = row_family(row)
+    m = max(1.0, parse_float(row, "m", 1.0))
+    d = max(1.0, parse_float(row, "d", 1.0))
+    block_count = m
+    affine_payload = m * d
+    if family == "quadratic":
+        return block_count + affine_payload + 0.25 * m * (d + 1.0) ** 2
+    return block_count + affine_payload
+
+
+def cut_policy_features(row: dict[str, str]) -> tuple[float, float, float, float]:
+    baseline = row.get("baseline", "")
+    cut_policy = row.get("cut_policy", "")
+    token = f"{baseline} {cut_policy}"
+    return (
+        1.0 if "lazy" in token else 0.0,
+        1.0 if "warm" in token else 0.0,
+        1.0 if "drop" in token else 0.0,
+        1.0 if "scratch" in token else 0.0,
+    )
+
+
 def feature_vector(row: dict[str, str], *, feature_set: str) -> np.ndarray:
     family = row_family(row)
     is_quadratic = 1.0 if family == "quadratic" else 0.0
@@ -78,6 +112,8 @@ def feature_vector(row: dict[str, str], *, feature_set: str) -> np.ndarray:
     d = max(1.0, parse_float(row, "d", 1.0))
     active = screened_active_fraction(row)
     resolves = expected_resolves(row)
+    cone_score = family_cone_score(row)
+    modeling_score = modeling_overhead_score(row)
     features = [
         1.0,
         is_quadratic,
@@ -89,6 +125,28 @@ def feature_vector(row: dict[str, str], *, feature_set: str) -> np.ndarray:
         is_quadratic * math.log1p(m * (d + 1.0) ** 3),
         math.log1p(resolves),
     ]
+    if feature_set == "wall":
+        is_lazy, is_warm, is_drop, is_scratch = cut_policy_features(row)
+        amortized_modeling = modeling_score / resolves
+        features.extend(
+            [
+                math.log1p(cone_score),
+                math.log1p(modeling_score),
+                math.log1p(amortized_modeling),
+                math.log1p(cone_score / resolves),
+                active * math.log1p(modeling_score),
+                active * math.log1p(resolves),
+                is_lazy,
+                is_warm,
+                is_drop,
+                is_scratch,
+                is_socp * is_lazy,
+                is_socp * is_warm,
+                is_socp * is_drop,
+                is_quadratic * is_warm,
+                is_quadratic * is_drop,
+            ]
+        )
     if feature_set == "leaky":
         oracle_calls = max(1.0, parse_float(row, "oracle_calls", m))
         oracle_iterations = max(0.0, parse_float(row, "oracle_iterations", 0.0))
@@ -370,9 +428,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--target", choices=("wall", "core"), default="core")
     parser.add_argument(
         "--feature-set",
-        choices=("apriori", "leaky"),
+        choices=("apriori", "wall", "leaky"),
         default="apriori",
-        help="Use deployable pre-baseline features, or include post-hoc baseline counters.",
+        help=(
+            "Use deployable structural features, wall-time modeling/cut-policy "
+            "features, or post-hoc leaky baseline counters."
+        ),
     )
     parser.add_argument(
         "--protocol",
@@ -380,7 +441,7 @@ def parse_args() -> argparse.Namespace:
         default="leave-one-suite-out",
     )
     parser.add_argument("--include-infeasible", action="store_true")
-    parser.add_argument("--penalty", type=float, default=1e-3)
+    parser.add_argument("--penalty", type=float, default=1.0)
     parser.add_argument("--out", type=Path, help="Write row-level predictions to CSV.")
     return parser.parse_args()
 

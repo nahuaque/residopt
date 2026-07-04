@@ -1,4 +1,11 @@
-docs/ResidualCompilation.pdf
+docs/*
+!docs/
+!docs/*.tex
+!docs/*.bib
+!docs/*.md
+!docs/**/*.tex
+!docs/**/*.bib
+!docs/**/*.md
 .venv/
 __pycache__/
 *.pyc

@@ -36,8 +36,8 @@ git; rerun the commands at the end of this document to regenerate the tables.
   dropping inactive cuts beats both full compilation and scratch cutting.
 - The decision-rule validator has been de-leaked. It now uses only deployable
   features and leave-one-suite-out validation. The honest held-out accuracies
-  are 42/49 for core-time winners and 35/49 for wall-time winners, which is a
-  useful warning that wall-time modeling overhead needs explicit treatment.
+  are 43/49 for core-time winners and 40/49 for wall-time winners when the wall
+  model includes deployable modeling-overhead and cut-policy features.
 
 ## Metrics
 
@@ -317,7 +317,7 @@ Command:
 
 ```bash
 uv run python benchmarks/decision_rule.py tmp/benchmarks/ellipsoid_smoke.csv tmp/benchmarks/ellipsoid_scale_m200.csv tmp/benchmarks/ellipsoid_activity.csv tmp/benchmarks/ellipsoid_amortization.csv tmp/benchmarks/quadratic_smoke.csv tmp/benchmarks/quadratic_scale.csv tmp/benchmarks/quadratic_activity_controlled.csv tmp/benchmarks/quadratic_grid.csv tmp/benchmarks/quadratic_amortization.csv --target core --out tmp/benchmarks/decision_rule_core_apriori_loso.csv
-uv run python benchmarks/decision_rule.py tmp/benchmarks/ellipsoid_smoke.csv tmp/benchmarks/ellipsoid_scale_m200.csv tmp/benchmarks/ellipsoid_activity.csv tmp/benchmarks/ellipsoid_amortization.csv tmp/benchmarks/quadratic_smoke.csv tmp/benchmarks/quadratic_scale.csv tmp/benchmarks/quadratic_activity_controlled.csv tmp/benchmarks/quadratic_grid.csv tmp/benchmarks/quadratic_amortization.csv --target wall --out tmp/benchmarks/decision_rule_wall_apriori_loso.csv
+uv run python benchmarks/decision_rule.py tmp/benchmarks/ellipsoid_smoke.csv tmp/benchmarks/ellipsoid_scale_m200.csv tmp/benchmarks/ellipsoid_activity.csv tmp/benchmarks/ellipsoid_amortization.csv tmp/benchmarks/quadratic_smoke.csv tmp/benchmarks/quadratic_scale.csv tmp/benchmarks/quadratic_activity_controlled.csv tmp/benchmarks/quadratic_grid.csv tmp/benchmarks/quadratic_amortization.csv --target wall --feature-set wall --out tmp/benchmarks/decision_rule_wall_features_loso.csv
 ```
 
 The validator now fits a scikit-learn `StandardScaler + Ridge` model under
@@ -327,20 +327,26 @@ active fraction, cone/block score proxies, and expected resolves. It does not
 use oracle calls, oracle iterations, inner tolerance, or any other post-hoc
 baseline counters unless explicitly run with `--feature-set leaky`.
 
+For wall-time prediction, `--feature-set wall` adds deployable proxies for
+CVXPY modeling/setup overhead, amortized cone construction, and the candidate
+cut policy (`lazy`, `scratch`, `warm`, `drop`). The ridge penalty default is
+`1.0`, which was more stable than the previous under-regularized `1e-3` on the
+leave-one-suite-out split.
+
 Amortization CSVs are synthesized into compile-vs-cut rows before validation,
 so the repeated-solve cases are part of the held-out accuracy. Rows that fail
 final robust feasibility are excluded by default.
 
 | target | held-out accuracy | lowest-accuracy held-out folds | representative misses |
 |---|---:|---|---|
-| core uplift | 42/49 (86%) | `quadratic_scale` 1/2, `quadratic_amortization` 2/3 | `q_m20_d12`, `q_grid_m20_d8`, `q_amort_m12_d8` |
-| wall uplift | 35/49 (71%) | `ellipsoid_activity` 0/6, `quadratic_activity_controlled` 1/4 | `active_050`, `q_m20_d12`, `amort_m200_d50` |
+| core uplift | 43/49 (88%) | `quadratic_scale` 1/2, `quadratic_amortization` 2/3 | `q_m20_d12`, `q_grid_m20_d8`, `q_amort_m12_d8` |
+| wall uplift | 40/49 (82%) | `quadratic_activity_controlled` 1/4, `ellipsoid_amortization` 4/6 | `active_090`, `q_active_050`, `amort_m200_d50` |
 
 This is not yet a publication-grade predictor, but it changes the cost model
 from prose into an executable artifact without feature leakage. The misses are
-also informative: the current linear model does reasonably well on core costs,
-struggles near the quadratic `d = 8` crossover edge, and is not yet an adequate
-wall-time predictor for one-shot rows where modeling overhead dominates.
+also informative: the wall model improved once modeling-overhead and cut-policy
+features were added, but it still struggles on the repaired quadratic activity
+rows and the conservative `m200_d50` screen.
 
 ## Cost-Model Implications
 
@@ -391,6 +397,13 @@ The benchmark evidence points to activity-screened partial compilation:
 6. Drop or aggregate stale cuts if warm cutting is used across repeated solves.
 7. Re-screen if the active set changes materially.
 
+This is now exposed in the prototype as `ResidualCompiler.compile_screened_problem`.
+It solves the nominal problem, records `ScreenedAtom` diagnostics, compiles
+nominally active atoms that pass the cost rule, and returns inactive or
+expensive atoms in `CompiledModel.oracle_atoms` with oracle strategy
+certificates. That is only the first API-level version of the hybrid: it does
+not yet run an outer cutting-plane loop for the oracle atoms.
+
 This is where the theory and benchmarks connect. The paper's certificate
 composition theorem is what makes the hybrid sound: mixing compiled exact atoms
 with oracle-managed atoms preserves conservativeness or exactness per atom,
@@ -439,5 +452,5 @@ uv run python benchmarks/quadratic_ellipsoid.py --suite activity --repeat 3 --ba
 uv run python benchmarks/quadratic_ellipsoid.py --suite grid --repeat 5 --baseline eager --csv tmp/benchmarks/quadratic_grid.csv --raw-csv tmp/benchmarks/quadratic_grid_raw.csv
 uv run python benchmarks/quadratic_ellipsoid.py --suite amortization --workload-size 50 --baseline lazy --csv tmp/benchmarks/quadratic_amortization.csv
 uv run python benchmarks/decision_rule.py tmp/benchmarks/ellipsoid_smoke.csv tmp/benchmarks/ellipsoid_scale_m200.csv tmp/benchmarks/ellipsoid_activity.csv tmp/benchmarks/ellipsoid_amortization.csv tmp/benchmarks/quadratic_smoke.csv tmp/benchmarks/quadratic_scale.csv tmp/benchmarks/quadratic_activity_controlled.csv tmp/benchmarks/quadratic_grid.csv tmp/benchmarks/quadratic_amortization.csv --target core --out tmp/benchmarks/decision_rule_core_apriori_loso.csv
-uv run python benchmarks/decision_rule.py tmp/benchmarks/ellipsoid_smoke.csv tmp/benchmarks/ellipsoid_scale_m200.csv tmp/benchmarks/ellipsoid_activity.csv tmp/benchmarks/ellipsoid_amortization.csv tmp/benchmarks/quadratic_smoke.csv tmp/benchmarks/quadratic_scale.csv tmp/benchmarks/quadratic_activity_controlled.csv tmp/benchmarks/quadratic_grid.csv tmp/benchmarks/quadratic_amortization.csv --target wall --out tmp/benchmarks/decision_rule_wall_apriori_loso.csv
+uv run python benchmarks/decision_rule.py tmp/benchmarks/ellipsoid_smoke.csv tmp/benchmarks/ellipsoid_scale_m200.csv tmp/benchmarks/ellipsoid_activity.csv tmp/benchmarks/ellipsoid_amortization.csv tmp/benchmarks/quadratic_smoke.csv tmp/benchmarks/quadratic_scale.csv tmp/benchmarks/quadratic_activity_controlled.csv tmp/benchmarks/quadratic_grid.csv tmp/benchmarks/quadratic_amortization.csv --target wall --feature-set wall --out tmp/benchmarks/decision_rule_wall_features_loso.csv
 ```

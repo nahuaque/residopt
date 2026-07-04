@@ -6,9 +6,19 @@ from .atoms import (
     EllipsoidSupportAtom,
     QuadraticEllipsoidAtom,
 )
-from .certificates import CertificateLabel, ResidualCertificate, Strategy, compose_labels
-from .compiler import CompiledModel, ResidualCompiler
-from .cost import CostEstimate, OracleCostEstimate, StrategyDecision, required_inner_tolerance
+from .certificates import (
+    CertificateLabel,
+    ResidualCertificate,
+    Strategy,
+    compose_labels,
+)
+from .compiler import CompiledModel, ResidualCompiler, ScreenedAtom
+from .cost import (
+    CostEstimate,
+    OracleCostEstimate,
+    StrategyDecision,
+    required_inner_tolerance,
+)
 
 __all__ = [
     "BudgetSupportAtom",
@@ -21,6 +31,7 @@ __all__ = [
     "QuadraticEllipsoidAtom",
     "ResidualCertificate",
     "ResidualCompiler",
+    "ScreenedAtom",
     "Strategy",
     "StrategyDecision",
     "compose_labels",
