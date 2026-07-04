@@ -71,6 +71,17 @@ final robust feasibility check for that case and baseline. Rows with status
 the oracle loop reported convergence at its inner tolerance but failed the final
 pessimization pass at the requested robust tolerance.
 
+Run the quadratic S-lemma SDP benchmark:
+
+```bash
+uv run python benchmarks/quadratic_ellipsoid.py
+```
+
+This compares exact SDP compilation for quadratic ellipsoidal payloads against a
+cutting-plane baseline with a numerical trust-region pessimizer. The `oracle_it`
+column reports trust-region secular iterations, so this suite is the first place
+where inner-oracle work is not just a closed-form norm evaluation.
+
 The prototype is intentionally small. It exposes the core research loop from
 `docs/ResidualCompilation.pdf`: match robust atoms, emit deterministic conic
 constraints with a certificate, and keep enough cost metadata to decide when an
