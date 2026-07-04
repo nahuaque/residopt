@@ -87,6 +87,15 @@ benchmark evidence for the cost model underlying partial compilation.
 \section{Introduction}
 \label{sec:intro}
 
+Robust optimization sits at an awkward interface between modeling language and
+solver language. A modeler describes decisions that must survive a family of
+adversarial perturbations, but the solver only sees a finite deterministic
+problem, a conic epigraph, or an iterative oracle loop. Much of the craft in
+robust optimization is therefore translational: deciding which uncertainty
+descriptions can be rewritten safely, which ones need conservative treatment,
+and which ones should remain as live adversarial subproblems. This paper treats
+that translation as a compiler problem.
+
 Many robust optimization problems have the form
 \[
 \min_{a\in A}\ \sup_{b\in B_x}\ \Phi_x(a,b),
