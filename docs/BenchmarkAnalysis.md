@@ -9,8 +9,10 @@ block size, active fraction, oracle type, amortization, and tolerance. Existing
 modeling tools do not make that decision automatically. A screened hybrid can
 make it while preserving soundness through the certificate calculus.
 
-The raw CSV outputs are under `tmp/benchmarks/`. That directory is ignored by
-git; rerun the commands at the end of this document to regenerate the tables.
+The frozen CSV snapshot used by the paper is under
+`docs/benchmark_artifacts/`, with run metadata and seeds in
+`docs/benchmark_artifacts/README.md`. Fresh local reruns should write to
+`tmp/benchmarks/`; that directory is ignored by git.
 
 ## Executive Summary
 
@@ -70,10 +72,11 @@ failed a final pessimization pass at the requested robust feasibility tolerance.
 
 ## Environment
 
-All runs used the project `uv` environment and CLARABEL through CVXPY. Timings
-are local wall-clock timings, not controlled hardware benchmarks. Solver-core
-timings come from CVXPY solver statistics and are useful mainly for separating
-conic solve cost from Python/CVXPY canonicalization overhead.
+All frozen runs used the project `uv` environment with Python 3.13.1, CVXPY
+1.9.2, CLARABEL 0.11.1, NumPy 2.5.0, and scikit-learn 1.9.0. Timings are local
+wall-clock timings, not controlled hardware benchmarks. Solver-core timings
+come from CVXPY solver statistics and are useful mainly for separating conic
+solve cost from Python/CVXPY canonicalization overhead.
 
 ## Quadratic Crossover Surface
 

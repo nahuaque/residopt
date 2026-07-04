@@ -53,7 +53,7 @@
 \DeclareMathOperator{\diag}{diag}
 \DeclareMathOperator{\epi}{epi}
 
-\title{Residual Compilation for Robust Optimization via Enriched Kan Extensions and Residuation}
+\title{Certificate-Aware Compilation of Robust Counterparts via Enriched Residuation}
 \author{Lorand Bruhacs\,\orcidlink{0009-0004-6751-0715}}
 \date{\normalsize Preprint, \today}
 
@@ -79,7 +79,7 @@ which atoms to rewrite, which atoms to leave to pessimizing oracles, and how to
 combine the two without losing soundness. We develop compiler targets for
 Wasserstein duals, divergence duals, ellipsoidal support functions, and
 quadratic uncertainty certificates, then report a prototype methodology and
-benchmark evidence for cost-modeled partial compilation.
+benchmark evidence for the cost model underlying partial compilation.
 \end{abstract}
 
 \tableofcontents
@@ -151,6 +151,14 @@ difficulty into (i) computing the residual weight and (ii) verifying exactness.
 The useful cases are exactly those where geometry supplies a tractable residual:
 support/gauge functions, Kantorovich duals, divergence conjugates, or conic
 certificates.
+
+\paragraph{How to read the paper.}
+Readers focused on optimization systems can read \Cref{sec:related-work},
+\Cref{sec:certificates}, and \Cref{sec:research-program} first, treating the
+enriched calculus as the certificate discipline behind the compiler. Readers
+focused on category theory can read \Cref{sec:closed-weights,sec:exactness} as
+the formal spine; the later conic and benchmark sections instantiate that spine
+in robust optimization.
 
 \section{Related Work and Positioning}
 \label{sec:related-work}
@@ -302,7 +310,16 @@ then $\chi_{F,x}$ is the usual weak minimax inequality
 \end{theorem}
 
 \begin{proof}
-Fix $x$. The end projection gives, for each $a,b$,
+Fix $x$. The displayed map is the standard coend-calculus comparison
+\[
+\int^a [Q(b,x),P(a,b)]\otimes F(a)
+\longrightarrow
+\left[Q(b,x),\int^a P(a,b)\otimes F(a)\right]
+\]
+integrated over $b$ by the end, obtained from the cotensor/internal-hom
+adjunction and the universal properties of ends and coends; see
+\citet{Loregian2015} for the general construction. Concretely, the end
+projection gives, for each $a,b$,
 \[
 \left(\int_{b'}[Q(b',x),P(a,b')]\right)\otimes F(a)
 \to [Q(b,x),P(a,b)]\otimes F(a).
@@ -318,14 +335,12 @@ and the coend injection gives
 \to
 \left[Q(b,x),\int^aP(a,b)\otimes F(a)\right].
 \]
-These maps are dinatural in $a$ and natural in $b$, hence induce the displayed
-coend-to-end comparison: for a morphism $u:a\to a'$ in $A$, the two induced
-maps agree after precomposition with the coend identifications, because both
-are obtained by applying the functoriality of $P(-,b)$, the dinaturality of the
-coend injection, and the naturality of the closed strength. Naturality in $b$
-is inherited from the end projections. In $\Rmin$, coends are infima, ends are
-suprema, and the categorical arrow points in the reverse numerical order,
-yielding the displayed weak minimax inequality.
+The universal property of the coend identifies the two legs associated with any
+morphism in $A$, and the universal property of the end enforces naturality in
+$b$; this is exactly the dinaturality/naturality condition in the cited
+coend-calculus comparison. In $\Rmin$, coends are infima, ends are suprema, and
+the categorical arrow points in the reverse numerical order, yielding the
+displayed weak minimax inequality.
 \end{proof}
 
 \begin{proposition}[Compositional residuals]
@@ -406,8 +421,8 @@ analytic: convexity, concavity, semicontinuity, and compactness.
 
 \begin{theorem}[Finite-valued min-plus BC/Sion criterion]
 \label{thm:sion}
-Let $\V=\Rmin$. Let $A$ and $B$ be nonempty compact convex subsets of locally
-convex topological vector spaces. Suppose
+Let $\V=\Rmin$. Let $A$ be a nonempty convex subset and let $B$ be a nonempty
+compact convex subset of locally convex topological vector spaces. Suppose
 \[
 P:A\times B\to\R,\qquad Q:B\times X\to\R,\qquad F:A\to\R
 \]
@@ -435,7 +450,8 @@ Equivalently,
 The stated separate hypotheses imply that $\Phi_x(\cdot,b)$ is convex and
 lower semicontinuous for every $b$, and that $\Phi_x(a,\cdot)$ is concave and
 upper semicontinuous for every $a$. The scalar equality is therefore Sion's
-minimax theorem~\citep{Sion1958}. By \Cref{thm:residual-comparison}, the
+minimax theorem with compactness on the uncertainty side $B$~\citep{Sion1958}.
+By \Cref{thm:residual-comparison}, the
 categorical comparison is exactly the weak inequality between these two values.
 Since $\Rmin$ is posetal, equality of the two scalar values is precisely
 invertibility of the comparison.
@@ -538,12 +554,15 @@ the declared relaxed uncertainty set or payload.
 \end{proposition}
 
 \begin{proof}
-Exactness is equality of the represented residual values, so equality is
-preserved by substitution into the composed residual. Upper envelopes are
-one-sided inequalities $R\le\widehat R$; monotonicity of the residual and the
-min-plus supremum preserve this inequality through the composed expression.
-Relaxation labels carry the declared modified model, so the composite remains a
-certificate for that declared relaxation.
+Use the ordered label set
+\[
+\mathrm{exact}\le \mathrm{upper}\le \mathrm{relaxation},
+\]
+where relaxation is interpreted relative to its declared modified model.
+Composition takes the maximum label. Equality composed with equality remains
+equality; a one-sided inequality $R\le\widehat R$ remains one-sided by
+monotonicity of the residual operations; and a relaxation label continues to
+refer to the declared relaxed uncertainty set or payload.
 \end{proof}
 
 The compiler therefore needs a library of residual templates. The table below
@@ -691,8 +710,11 @@ when $\mu\ll\widehat\mu$. Write $f^*$ for the convex conjugate.
 
 \begin{proposition}[Divergence residual dual]
 \label{prop:f-divergence}
-Under the standard integrability and closedness hypotheses for $f$-divergence
-DRO, the residual of a measurable payoff $h$ over
+Assume $f$ is proper, closed, and convex with $f(1)=0$, and let $h$ be
+measurable with $h\in L^1(\widehat\mu)$. Assume also that the dual objective
+below is finite for some $\eta>0,\lambda\in\R$ and that the usual Fenchel
+closedness condition for the density moment problem holds. Then the residual of
+$h$ over
 \[
 \mathcal U_\rho^f:=\{\mu:D_f(\mu\|\widehat\mu)\le\rho\}
 \]
@@ -721,9 +743,9 @@ $(f^*)^\infty(h-\lambda)$.
 \begin{proof}
 This is the Fenchel dual of the moment problem with density
 $d\mu/d\widehat\mu$, normalization constraint, and divergence
-budget; see \citet{Csiszar1967,NamkoongDuchi2016}. The scalar variables
-$\eta$ and $\lambda$ are the Lagrange multipliers for the divergence budget and
-probability normalization.
+budget; see \citet{Csiszar1967,NamkoongDuchi2016,RahimianMehrotra2019}. The
+scalar variables $\eta$ and $\lambda$ are the Lagrange multipliers for the
+divergence budget and probability normalization.
 \end{proof}
 
 \section{Ellipsoidal Residuals and SOCP Compilation}
@@ -961,186 +983,17 @@ concavity, and conic representability by construction. Arbitrary user
 expressions should not be accepted merely because a formal residual identity can
 be written down.
 
-\subsection{Compile-or-oracle decisions}
-\label{subsec:compile-or-oracle}
-
-For each robust atom $i$, let the compiler record
-\[
-\mathsf{cert}_i\in\{\mathrm{exact},\mathrm{upper},\mathrm{relaxation},\mathrm{oracle}\},
-\]
-a solver representation cost $\mathsf{ConeCost}_i$, and an oracle cost model
-$\mathsf{OracleCost}_i(\delta)$. A simple decision rule is
-\[
-\text{compile atom }i
-\quad\Longleftrightarrow\quad
-\mathsf{ConeCost}_i
-\le
-\widehat K_i\,\mathsf{OracleCost}_i(\delta)
-\quad\text{and}\quad
-\mathsf{cert}_i\ \text{is acceptable}.
-\]
-Here $\widehat K_i$ estimates the number of oracle calls that would be made for
-atom $i$ at the target outer tolerance. This rule is intentionally schematic:
-the useful research problem is to calibrate $\mathsf{ConeCost}_i$ and
-$\widehat K_i$ well enough to predict regime boundaries.
-
-For ellipsoidal linear atoms, the SOCP lift adds one cone of dimension $d_i+1$
-and usually dominates an oracle treatment. For quadratic ellipsoidal atoms, the
-S-lemma lift adds a semidefinite block of size $d_i+1$ per atom; at large $m$
-or $d_i$, cutting-plane methods with trust-region oracles may be cheaper. Thus
-the first nontrivial benchmark is not ``compiled versus uncompiled'' in the
-abstract, but the crossover between SDP compilation and oracle exposure.
-
-\subsection{Hybrid master--oracle algorithm}
-\label{subsec:hybrid-algorithm}
-
-Partition the robust atoms into
-\[
-I_{\mathrm{conic}},\qquad I_{\mathrm{env}},\qquad I_{\mathrm{oracle}},
-\]
-where $I_{\mathrm{conic}}$ contains exact conic residuals selected by the cost
-model, $I_{\mathrm{env}}$ contains conservative upper envelopes, and
-$I_{\mathrm{oracle}}$ contains atoms left to pessimizing oracles. The master
-problem contains all conic and upper-envelope certificates and a growing set of
-cuts from oracle atoms. A generic loop is:
-\begin{enumerate}[leftmargin=*, itemsep=0.35ex]
-\item Solve the current master problem to obtain $x^k$.
-\item For each $i\in I_{\mathrm{oracle}}$, call a pessimizing oracle to estimate
-$R_i(x^k)=\sup_{b\in U_i}\phi_i(x^k,b)$.
-\item If all oracle residuals are below tolerance, return $x^k$ with the
-compiled certificates and oracle certificates.
-\item Otherwise add violated cuts or scenarios and re-solve the master.
-\end{enumerate}
-This hybrid inherits the correctness status of its pieces: exact conic atoms
-preserve feasibility, upper envelopes are conservative, and oracle atoms require
-standard cutting-plane termination or approximation guarantees.
-
-The engineering question is warm-starting. Interior-point solvers provide robust
-accuracy but limited warm starts for repeatedly changing masters. A practical
-implementation should therefore compare an interior-point master with
-first-order, active-set, or incremental conic methods on the same certificate
-set.
-
-\subsection{Empirical methodology}
-\label{subsec:empirical-methodology}
-
-The prototype now tests the cost-model thesis directly. It implements exact
-LP, SOCP, and SDP residual templates in CVXPY, cutting-plane baselines with
-pessimizing oracles, a nominal-screened hybrid compiler path, and a small
-decision-rule validator. The benchmarks are designed around regime boundaries
-rather than cherry-picked wins.
-
-Each benchmark row reports wall time, solver-reported core time, model
-construction overhead, oracle time, objective agreement, solution agreement,
-active robust constraints, and a final pessimization pass over all atoms. This
-last check is essential: rows where the oracle loop terminates at its own inner
-tolerance but fails final robust feasibility are marked as infeasible rather
-than counted as oracle wins. Repeated rows report medians and min/max ranges.
-
-The benchmark suites vary five deployable axes. First, controlled activity
-sweeps hold the certificate family fixed while changing the active robust
-constraint fraction. Second, a fixed-activity quadratic grid varies the number
-of atoms and the uncertainty dimension to locate the S-lemma SDP crossover.
-Third, tolerance sweeps couple the oracle inner tolerance to the requested
-robust feasibility tolerance. Fourth, amortization runs solve many nearby
-instances with the same robust structure to measure cached compilation and
-warm-cut behavior. Fifth, a leave-one-suite-out decision-rule validator fits a
-simple model using only pre-baseline features such as certificate family,
-problem size, screened activity, expected repeated solves, and modeling
-overhead proxies.
-
-\subsection{Current benchmark findings}
-\label{subsec:benchmark-findings}
-
-The current benchmark evidence is still prototype-scale, but it already
-exercises the methodology. It instantiates the central claim: the
-compile-versus-oracle decision is instance dependent along measurable axes, and
-a screened hybrid can make that decision without abandoning the certificate
-discipline.
-
-\begin{table}[t]
-\centering
-\small
-\begin{tabular}{p{0.25\linewidth}p{0.45\linewidth}p{0.22\linewidth}}
-\toprule
-Experiment & Finding & Consequence \\
-\midrule
-Quadratic activity sweep &
-After repairing the generator, observed activity matches the target. Core
-uplift rises from 1.93x at 25\% active atoms to 4.47x at 100\% active atoms. &
-Activity is a real cost-model axis for numerical trust-region oracles. \\
-\addlinespace
-Quadratic fixed-activity grid &
-At 50\% activity, S-lemma SDP compilation wins on solver-core time for small
-blocks, is near parity around dimension 12, and loses by dimension 20. Wall
-time remains below parity because CVXPY modeling overhead dominates these
-small runs. &
-There is a crossover within one certificate class; the SDP block size is the
-dominant driver. \\
-\addlinespace
-SOCP activity sweep &
-For exact ellipsoidal support atoms with analytic pessimizers, core ratios sit
-near parity across the activity sweep. &
-For this class, amortization and modeling overhead dominate conic geometry. \\
-\addlinespace
-Tolerance coupling &
-Across requested robust tolerances from 1e-3 to 1e-7, the largest verified
-inner oracle tolerance tracks the requested tolerance within a constant between
-one and two. Looser tolerances can return silently infeasible points. &
-Oracle costs must be priced at the tolerance required by robust feasibility. \\
-\addlinespace
-Repeated solves &
-Cached compilation wins the 50-solve 50\%-active SOCP workload and the
-quadratic dimension-8 workload. On a low-activity 200-atom SOCP case, carrying
-all warm cuts is worse than scratch, while dropping inactive cuts reduces total
-time from 35.3s to 6.01s. &
-Amortization helps, but full compilation is not always the right repeated-solve
-strategy. \\
-\addlinespace
-Decision-rule validation &
-With leave-one-suite-out validation and non-leaky features, the prototype
-predicts 43 of 49 solver-core winners and 40 of 49 wall-time winners when
-wall-time modeling proxies are included. &
-The cost model is executable and partially predictive, not just prose. \\
-\bottomrule
-\end{tabular}
-\caption{Current prototype benchmark findings. The numbers are local
-CLARABEL/CVXPY timings and should be read as regime evidence rather than
-hardware-independent performance claims.}
-\label{tab:benchmark-findings}
-\end{table}
-
-The strongest empirical message is negative as well as positive. Exact
-compilation removes a real oracle layer when the inner solve is numerical and
-tolerance-coupled. It can also lose predictably when it emits structure the
-oracle method never needs. The repaired quadratic grid and the low-activity
-large SOCP case are therefore not failures of the thesis; they are the reason a
-cost model is needed. The prototype now exposes this rule as a screened hybrid:
-solve the nominal problem, pessimize once to estimate activity, compile the
-near-active atoms that pass the cost rule, and leave the rest behind oracle
-certificates. The current API implements the screening and certificate
-selection; the next implementation step is to attach the full outer
-cutting-plane loop to the returned oracle atoms.
-
-Several limitations remain. The timings use CLARABEL through CVXPY, so solver
-choice and canonicalization overhead are material. The screen can be
-conservative on random SOCP instances, which explains some wall-time prediction
-misses. The instance families are synthetic diagnostics rather than full
-portfolio, regression, or DRO applications. These limitations are visible in
-the benchmark tables and should guide the next experiments rather than be
-hidden by a single aggregate speedup number.
-
-\section{Implementation-Level Oracle Accounting}
-\label{sec:oracle-accounting}
+\subsection{Implementation-level oracle accounting}
+\label{subsec:oracle-accounting}
 
 Cutting-plane methods with pessimizing oracles are a standard implementation
 strategy for robust convex optimization when a closed robust counterpart is not
 available~\citep{MutapcicBoyd2009}. For atoms that match an exact row of
 \Cref{tab:residual-templates}, however, reaching that oracle layer is a missed
-compilation opportunity. The accounting below should be read as an
-implementation diagnostic: it measures the extra tolerance-coupled oracle layer
-present in a modeling stack that fails to apply a known exact residual
-certificate. It is not an oracle lower bound for all algorithms.
+compilation opportunity. The accounting below is the naive model refined by the
+benchmarks: it measures the extra tolerance-coupled oracle layer present in a
+modeling stack that fails to apply a known exact residual certificate. It is not
+an oracle lower bound for all algorithms.
 
 \begin{proposition}[Accounting diagnostic for missed residual templates]
 \label{prop:oracle-accounting}
@@ -1224,9 +1077,199 @@ oracle.
 It compares two implementations: one that treats the robust inner maximizations
 as oracles, and one that uses the residual support-function compilation. A
 method that already substitutes the support function has already performed the
-same compilation. The empirical version of this claim is the methodology and
-evidence in \Cref{subsec:empirical-methodology,subsec:benchmark-findings}.
+same compilation.
 \end{remark}
+
+\subsection{Compile-or-oracle decisions}
+\label{subsec:compile-or-oracle}
+
+For each robust atom $i$, let the compiler record
+\[
+\mathsf{cert}_i\in\{\mathrm{exact},\mathrm{upper},\mathrm{relaxation},\mathrm{oracle}\},
+\]
+a solver representation cost $\mathsf{ConeCost}_i$, and an oracle cost model
+$\mathsf{OracleCost}_i(\delta)$. A simple decision rule is
+\[
+\text{compile atom }i
+\quad\Longleftrightarrow\quad
+\mathsf{ConeCost}_i
+\le
+\widehat K_i\,\mathsf{OracleCost}_i(\delta)
+\quad\text{and}\quad
+\mathsf{cert}_i\ \text{is acceptable}.
+\]
+Here $\widehat K_i$ estimates the number of oracle calls that would be made for
+atom $i$ at the target outer tolerance. In the prototype, $\widehat K_i$ is
+estimated by the screening step: solve the nominal problem and run one
+pessimization pass to estimate which atoms are near-active before committing to
+full compilation. This rule is intentionally schematic: the useful research
+problem is to calibrate $\mathsf{ConeCost}_i$ and
+$\widehat K_i$ well enough to predict regime boundaries.
+
+For ellipsoidal linear atoms, the SOCP lift adds one cone of dimension $d_i+1$
+and usually dominates an oracle treatment. For quadratic ellipsoidal atoms, the
+S-lemma lift adds a semidefinite block of size $d_i+1$ per atom; at large $m$
+or $d_i$, cutting-plane methods with trust-region oracles may be cheaper. Thus
+the first nontrivial benchmark is not ``compiled versus uncompiled'' in the
+abstract, but the crossover between SDP compilation and oracle exposure.
+
+\subsection{Hybrid master--oracle algorithm}
+\label{subsec:hybrid-algorithm}
+
+Partition the robust atoms into
+\[
+I_{\mathrm{conic}},\qquad I_{\mathrm{env}},\qquad I_{\mathrm{oracle}},
+\]
+where $I_{\mathrm{conic}}$ contains exact conic residuals selected by the cost
+model, $I_{\mathrm{env}}$ contains conservative upper envelopes, and
+$I_{\mathrm{oracle}}$ contains atoms left to pessimizing oracles. The master
+problem contains all conic and upper-envelope certificates and a growing set of
+cuts from oracle atoms. A generic loop is:
+\begin{enumerate}[leftmargin=*, itemsep=0.35ex]
+\item Solve the current master problem to obtain $x^k$.
+\item For each $i\in I_{\mathrm{oracle}}$, call a pessimizing oracle to estimate
+$R_i(x^k)=\sup_{b\in U_i}\phi_i(x^k,b)$.
+\item If all oracle residuals are below tolerance, return $x^k$ with the
+compiled certificates and oracle certificates.
+\item Otherwise add violated cuts or scenarios and re-solve the master.
+\end{enumerate}
+This hybrid inherits the correctness status of its pieces: exact conic atoms
+preserve feasibility, upper envelopes are conservative, and oracle atoms require
+standard cutting-plane termination or approximation guarantees.
+
+The engineering question is warm-starting. Interior-point solvers provide robust
+accuracy but limited warm starts for repeatedly changing masters. A practical
+implementation should therefore compare an interior-point master with
+first-order, active-set, or incremental conic methods on the same certificate
+set.
+
+\subsection{Empirical methodology}
+\label{subsec:empirical-methodology}
+
+The prototype now tests the cost-model thesis directly. It implements exact
+LP, SOCP, and SDP residual templates in CVXPY, cutting-plane baselines with
+pessimizing oracles, a nominal-screened strategy selector, and a small
+decision-rule validator. The full outer cutting-plane loop for atoms returned
+as oracle-managed is not yet implemented. The benchmarks are designed around
+regime boundaries rather than cherry-picked wins.
+
+The exact CSV snapshot behind \Cref{tab:benchmark-findings} is included with
+the repository as a benchmark artifact directory under \texttt{docs/}. The
+manifest in that directory lists the commands, seeds, and environment. The
+frozen runs used Python 3.13.1, CVXPY 1.9.2, CLARABEL 0.11.1, NumPy 2.5.0, and
+scikit-learn 1.9.0.
+
+Each benchmark row reports wall time, solver-reported core time, model
+construction overhead, oracle time, objective agreement, solution agreement,
+active robust constraints, and a final pessimization pass over all atoms. This
+last check is essential: rows where the oracle loop terminates at its own inner
+tolerance but fails final robust feasibility are marked as infeasible rather
+than counted as oracle wins. Repeated rows report medians and min/max ranges.
+
+The benchmark suites vary five deployable axes. First, controlled activity
+sweeps hold the certificate family fixed while changing the active robust
+constraint fraction. Second, a fixed-activity quadratic grid varies the number
+of atoms and the uncertainty dimension to locate the S-lemma SDP crossover.
+Third, tolerance sweeps couple the oracle inner tolerance to the requested
+robust feasibility tolerance. Fourth, amortization runs solve many nearby
+instances with the same robust structure to measure cached compilation and
+warm-cut behavior. Fifth, a leave-one-suite-out decision-rule validator fits a
+simple model using only pre-baseline features such as certificate family,
+problem size, screened activity, expected repeated solves, and modeling
+overhead proxies. The core-time model uses only certificate family, atom counts,
+uncertainty dimension, screened activity, cone/block score proxies, and
+expected repeated solves. The wall-time model additionally uses deployable
+proxies for canonicalization/setup cost, amortized cone construction, and the
+candidate cut policy. It does not use measured compiled runtime, oracle calls,
+oracle iterations, inner tolerance outcomes, or any post-hoc baseline counters.
+
+\subsection{Current benchmark findings}
+\label{subsec:benchmark-findings}
+
+The current benchmark evidence is still prototype-scale, but it already
+exercises the methodology. It instantiates the central claim: the
+compile-versus-oracle decision is instance dependent along measurable axes, and
+a screened hybrid can make that decision without abandoning the certificate
+discipline.
+
+\begin{center}
+\small
+\begin{tabular}{>{\raggedright\arraybackslash}p{0.25\linewidth}
+                >{\raggedright\arraybackslash}p{0.45\linewidth}
+                >{\raggedright\arraybackslash}p{0.22\linewidth}}
+\toprule
+Experiment & Finding & Consequence \\
+\midrule
+Quadratic activity sweep &
+After repairing the generator, observed activity matches the target. Core
+uplift rises from 1.93x at 25\% active atoms to 4.47x at 100\% active atoms. &
+Activity is a real cost-model axis for numerical trust-region oracles. \\
+\addlinespace
+Quadratic fixed-activity grid &
+At 50\% activity, S-lemma SDP compilation wins on solver-core time for small
+blocks, is near parity around dimension 12, and loses by dimension 20. Wall
+time remains below parity because CVXPY modeling overhead dominates these
+small runs. &
+There is a crossover within one certificate class; the SDP block size is the
+dominant driver. \\
+\addlinespace
+SOCP activity sweep &
+For exact ellipsoidal support atoms with analytic pessimizers, core ratios sit
+near parity across the activity sweep. &
+For this class, amortization and modeling overhead dominate conic geometry. \\
+\addlinespace
+Tolerance coupling &
+Across requested robust tolerances from 1e-3 to 1e-7, the largest verified
+inner oracle tolerance tracks the requested tolerance within a constant between
+one and two. Looser tolerances can return silently infeasible points. &
+Oracle costs must be priced at the tolerance required by robust feasibility. \\
+\addlinespace
+Repeated solves &
+Cached compilation wins the 50-solve 50\%-active SOCP workload and the
+quadratic dimension-8 workload. On a low-activity 200-atom SOCP case, carrying
+all warm cuts is worse than scratch, while dropping inactive cuts reduces total
+time from 35.3s to 6.01s. &
+Amortization helps, but full compilation is not always the right repeated-solve
+strategy. \\
+\addlinespace
+Decision-rule validation &
+With leave-one-suite-out validation and non-leaky features, the prototype
+predicts 43 of 49 solver-core winners and 40 of 49 wall-time winners when
+wall-time modeling proxies are included. &
+The cost model is executable and partially predictive, not just prose. \\
+\bottomrule
+\end{tabular}
+\refstepcounter{table}\label{tab:benchmark-findings}
+\par\medskip
+\begin{minipage}{0.97\linewidth}
+\small
+\textbf{Table~\thetable:} Current prototype benchmark findings. The numbers are
+local CLARABEL/CVXPY timings on synthetic diagnostic instances and should be
+read as regime evidence rather than hardware-independent performance claims.
+The frozen CSV snapshot and seeds are in the repository benchmark artifact
+directory.
+\end{minipage}
+\end{center}
+
+The strongest empirical message is negative as well as positive. Exact
+compilation removes a real oracle layer when the inner solve is numerical and
+tolerance-coupled. It can also lose predictably when it emits structure the
+oracle method never needs. The repaired quadratic grid and the low-activity
+large SOCP case are therefore not failures of the thesis; they are the reason a
+cost model is needed. The prototype now exposes this rule as a screened hybrid:
+solve the nominal problem, pessimize once to estimate activity, compile the
+near-active atoms that pass the cost rule, and leave the rest behind oracle
+certificates. The current API implements the screening and certificate
+selection; the next implementation step is to attach the full outer
+cutting-plane loop to the returned oracle atoms.
+
+Several limitations remain. The timings use CLARABEL through CVXPY, so solver
+choice and canonicalization overhead are material. The screen can be
+conservative on random SOCP instances, which explains some wall-time prediction
+misses. The instance families are synthetic diagnostics rather than full
+portfolio, regression, or DRO applications. These limitations are visible in
+the benchmark tables and should guide the next experiments rather than be
+hidden by a single aggregate speedup number.
 
 \section{Compiler Workflow}
 \label{sec:workflow}
@@ -1312,9 +1355,12 @@ The author used large language models for drafting, proofing, and \LaTeX{}
 formatting assistance. The author is responsible for the content and any errors.
 
 \medskip
-\noindent\textbf{Code availability.}
+\noindent\textbf{Code and data availability.}
 The research prototype is available at
 \href{https://github.com/nahuaque/residopt}{github.com/nahuaque/residopt}.
+The frozen CSV snapshot used for the benchmark table, together with the run
+commands, solver versions, and seeds, is included in the repository under
+the repository benchmark artifact directory under \texttt{docs/}.
 
 \medskip
 \noindent\textbf{License.}

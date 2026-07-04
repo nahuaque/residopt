@@ -1,11 +1,13 @@
 docs/*
 !docs/
+!docs/**/
 !docs/*.tex
 !docs/*.bib
 !docs/*.md
 !docs/**/*.tex
 !docs/**/*.bib
 !docs/**/*.md
+!docs/**/*.csv
 .venv/
 __pycache__/
 *.pyc

@@ -122,8 +122,10 @@ modeling-overhead and cut-policy features; pass `--feature-set leaky` only for
 diagnostics.
 
 See `docs/BenchmarkAnalysis.md` for the current benchmark interpretation and
-reproduction commands. See `docs/PriorArtSweep.md` for the working map of
-nearby robust-optimization modeling, compiler, and oracle-method prior art.
+reproduction commands. The frozen CSV snapshot behind the paper's benchmark
+table is in `docs/benchmark_artifacts/`. See `docs/PriorArtSweep.md` for the
+working map of nearby robust-optimization modeling, compiler, and oracle-method
+prior art.
 
 The prototype is intentionally small. It exposes the core research loop from
 `docs/ResidualCompilation.pdf`: match robust atoms, emit deterministic conic
