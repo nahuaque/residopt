@@ -154,7 +154,7 @@ certificates.
 
 \paragraph{How to read the paper.}
 Readers focused on optimization systems can read \Cref{sec:related-work},
-\Cref{sec:certificates}, and \Cref{sec:research-program} first, treating the
+\Cref{sec:certificates}, and \Cref{sec:prototype-methodology} first, treating the
 enriched calculus as the certificate discipline behind the compiler. Readers
 focused on category theory can read \Cref{sec:closed-weights,sec:exactness} as
 the formal spine; the later conic and benchmark sections instantiate that spine
@@ -190,7 +190,7 @@ and YALMIP's automatic dualization shows that even primal--dual conic
 orientation can be exposed as a software transformation~\citep{Lofberg2009Dualize}.
 Disciplined saddle programming (DSP) and the conic-representable saddle
 programming calculus of \citet{JuditskyNemirovski2021} are especially close to
-the present agenda. DSP extends disciplined convex programming to
+the present prototype. DSP extends disciplined convex programming to
 convex--concave saddle problems and automates conic dualization
 \citep{SchieleLuxenbergBoyd2023}; related CVXPY work automates robust empirical
 risk minimization through support functions and dualization
@@ -208,7 +208,7 @@ oracles~\citep{MutapcicBoyd2009}, online-learning approaches to robust
 optimization~\citep{BenTalHazanKorenMannor2014}, column-and-constraint
 generation for two-stage robust models~\citep{ZengZhao2013,TsangShehadehCurtis2022},
 and recent Frank--Wolfe oracle methods~\citep{BesanconKurtz2024} all motivate
-the hybrid strategy in \Cref{sec:research-program}: compile the cheap certified
+the hybrid strategy tested in \Cref{sec:prototype-methodology}: compile the cheap certified
 residuals and expose only the remaining atoms to oracle calls.
 
 On the enriched-categorical side, the completed min-plus base is rooted in
@@ -968,20 +968,22 @@ the subproblem, but the SDP may be an upper envelope rather than an exact
 reformulation.
 \end{remark}
 
-\section{Research Program: Cost-Modeled Partial Compilation}
-\label{sec:research-program}
+\section{Current Prototype: Cost-Modeled Partial Compilation}
+\label{sec:prototype-methodology}
 
-The systems contribution suggested by the residual calculus is not a compiler
-that always reformulates every matched atom. Existing robust optimization
-modeling systems already implement many such transformations. The sharper goal
-is a compiler that sometimes declines to compile. It should use certificates
-for correctness and a cost model for strategy.
+The prototype treats residual compilation as a selective compiler pass. It does
+not reformulate every matched atom. For each atom it records a certificate
+label, estimates the conic representation cost, estimates the cost of leaving
+the atom behind a pessimizing oracle, and chooses among exact compilation,
+conservative envelope emission, relaxation, or oracle exposure. The distinction
+from a template library is that the compile-or-oracle choice is part of the
+compiler output.
 
-The exactness checks should also be disciplined rather than semantic. A
-prototype should inherit a DCP/DSP-style grammar that proves convexity,
-concavity, and conic representability by construction. Arbitrary user
-expressions should not be accepted merely because a formal residual identity can
-be written down.
+The exactness checks are compiler obligations rather than informal semantic
+claims. Residual templates enter through a disciplined grammar that records the
+convexity, concavity, and conic-representability assumptions needed by each
+certificate. Arbitrary user expressions are not treated as exact merely because
+a formal residual identity can be written down.
 
 \subsection{Implementation-level oracle accounting}
 \label{subsec:oracle-accounting}
@@ -1102,9 +1104,10 @@ Here $\widehat K_i$ estimates the number of oracle calls that would be made for
 atom $i$ at the target outer tolerance. In the prototype, $\widehat K_i$ is
 estimated by the screening step: solve the nominal problem and run one
 pessimization pass to estimate which atoms are near-active before committing to
-full compilation. This rule is intentionally schematic: the useful research
-problem is to calibrate $\mathsf{ConeCost}_i$ and
-$\widehat K_i$ well enough to predict regime boundaries.
+full compilation. The benchmark validator treats
+$\mathsf{ConeCost}_i$, $\mathsf{OracleCost}_i$, and $\widehat K_i$ as the
+current calibration surface: a good selector predicts the observed regime
+boundary before running both baselines.
 
 For ellipsoidal linear atoms, the SOCP lift adds one cone of dimension $d_i+1$
 and usually dominates an oracle treatment. For quadratic ellipsoidal atoms, the
@@ -1113,7 +1116,7 @@ or $d_i$, cutting-plane methods with trust-region oracles may be cheaper. Thus
 the first nontrivial benchmark is not ``compiled versus uncompiled'' in the
 abstract, but the crossover between SDP compilation and oracle exposure.
 
-\subsection{Hybrid master--oracle algorithm}
+\subsection{Hybrid master--oracle contract}
 \label{subsec:hybrid-algorithm}
 
 Partition the robust atoms into
@@ -1122,9 +1125,9 @@ I_{\mathrm{conic}},\qquad I_{\mathrm{env}},\qquad I_{\mathrm{oracle}},
 \]
 where $I_{\mathrm{conic}}$ contains exact conic residuals selected by the cost
 model, $I_{\mathrm{env}}$ contains conservative upper envelopes, and
-$I_{\mathrm{oracle}}$ contains atoms left to pessimizing oracles. The master
-problem contains all conic and upper-envelope certificates and a growing set of
-cuts from oracle atoms. A generic loop is:
+$I_{\mathrm{oracle}}$ contains atoms left to pessimizing oracles. The current
+API returns this partition and the associated certificate metadata. A complete
+master--oracle solve for that partition uses the following loop:
 \begin{enumerate}[leftmargin=*, itemsep=0.35ex]
 \item Solve the current master problem to obtain $x^k$.
 \item For each $i\in I_{\mathrm{oracle}}$, call a pessimizing oracle to estimate
@@ -1133,15 +1136,14 @@ $R_i(x^k)=\sup_{b\in U_i}\phi_i(x^k,b)$.
 compiled certificates and oracle certificates.
 \item Otherwise add violated cuts or scenarios and re-solve the master.
 \end{enumerate}
-This hybrid inherits the correctness status of its pieces: exact conic atoms
-preserve feasibility, upper envelopes are conservative, and oracle atoms require
-standard cutting-plane termination or approximation guarantees.
+This contract makes the correctness status local to each piece: exact conic
+atoms preserve feasibility, upper envelopes are conservative, and oracle atoms
+carry the standard cutting-plane termination or approximation obligations.
 
-The engineering question is warm-starting. Interior-point solvers provide robust
-accuracy but limited warm starts for repeatedly changing masters. A practical
-implementation should therefore compare an interior-point master with
-first-order, active-set, or incremental conic methods on the same certificate
-set.
+Warm-starting is treated as an implementation variable rather than a theorem.
+Interior-point solvers provide robust accuracy but limited warm starts for
+repeatedly changing masters, so the benchmark suite reports cached compilation
+and warm-cut behavior separately from solver-core time.
 
 \subsection{Empirical methodology}
 \label{subsec:empirical-methodology}
@@ -1260,16 +1262,16 @@ cost model is needed. The prototype now exposes this rule as a screened hybrid:
 solve the nominal problem, pessimize once to estimate activity, compile the
 near-active atoms that pass the cost rule, and leave the rest behind oracle
 certificates. The current API implements the screening and certificate
-selection; the next implementation step is to attach the full outer
-cutting-plane loop to the returned oracle atoms.
+selection and returns oracle-managed atoms with the metadata needed by an outer
+cutting-plane loop; it does not yet claim to solve that loop end to end.
 
 Several limitations remain. The timings use CLARABEL through CVXPY, so solver
 choice and canonicalization overhead are material. The screen can be
 conservative on random SOCP instances, which explains some wall-time prediction
 misses. The instance families are synthetic diagnostics rather than full
-portfolio, regression, or DRO applications. These limitations are visible in
-the benchmark tables and should guide the next experiments rather than be
-hidden by a single aggregate speedup number.
+portfolio, regression, or DRO applications. These limitations are reported as
+part of the benchmark record rather than hidden behind a single aggregate
+speedup number.
 
 \section{Compiler Workflow}
 \label{sec:workflow}
@@ -1295,8 +1297,8 @@ sound upper envelope or declared relaxation.
 the atom, emit a conservative envelope, or expose it to a pessimizing oracle.
 \item \textbf{Screen when useful.} Solve the nominal problem and pessimize once
 over matched atoms to estimate activity before committing to full compilation.
-\item \textbf{Solve the hybrid.} Build a master problem containing selected
-conic certificates and cuts from oracle atoms, as in
+\item \textbf{Return the hybrid contract.} Build or return a master problem
+containing selected conic certificates and cuts from oracle atoms, as in
 \Cref{subsec:hybrid-algorithm}.
 \end{enumerate}
 
@@ -1312,29 +1314,27 @@ lesson: the useful question is not whether compilation is always faster, but
 when a compiler should spend modeling effort up front and when it should leave
 uncertainty behind an oracle.
 
-That distinction is likely to matter in applications where robust structure is
-heterogeneous. Portfolio construction, robust regression, distributionally
-robust classification, supply-chain planning, and control design often mix
-cheap support-function atoms with heavier quadratic, transport, or divergence
-components. A certificate-aware compiler could compile the cheap exact pieces,
-screen for active uncertain constraints, cache repeated robust solves, and
-reserve cutting planes for atoms whose conic representation would be too large.
-In such settings the payoff is not just speed. It is a more reliable modeling
-stack: oracle tolerances are tied to requested robust feasibility, conservative
-envelopes are labeled as such, and hybrid solutions carry an audit trail of
-which residuals were exact, relaxed, or oracle-managed.
+The distinction is most concrete in heterogeneous robust models. Portfolio
+construction, robust regression, distributionally robust classification,
+supply-chain planning, and control design often mix cheap support-function atoms
+with heavier quadratic, transport, or divergence components. The prototype
+targets that setting: compile the cheap exact pieces, screen for active
+uncertain constraints, cache repeated robust solves, and reserve oracle
+certificates for atoms whose conic representation is too large. In such models
+the payoff is not just speed. It is a more reliable modeling stack: oracle
+tolerances are tied to requested robust feasibility, conservative envelopes are
+labeled as such, and hybrid outputs carry an audit trail of which residuals were
+exact, relaxed, or oracle-managed.
 
-The current prototype is only a first step, but its failures are useful. The
-SDP crossover shows why ``always compile'' is not a credible rule. The
-tolerance sweep shows why loose inner oracles can silently invalidate a robust
-solution. The amortization experiments show why repeated solves can reverse a
-one-shot decision, and why stale cuts need to be dropped or aggregated. These
-findings point to the next version of the compiler: integrate the screened
-hybrid path with a full outer cutting-plane loop, improve activity screening for
-random large instances, calibrate wall-time models across solvers, and test on
-real application families. If those steps succeed, residual compilation becomes
-less a catalogue of reformulations than an automatic strategy layer for robust
-optimization software.
+The current prototype is informative precisely because it does not win every
+row. The SDP crossover rules out ``always compile'' as a serious strategy. The
+tolerance sweep shows that loose inner oracles can silently invalidate a robust
+solution. The amortization experiments show that repeated solves can reverse a
+one-shot decision, and that stale cuts need to be dropped or aggregated. Taken
+together, these results position residual compilation less as a catalogue of
+reformulations than as a measured strategy layer for robust optimization
+software: it decides which residuals to compile, which to approximate
+conservatively, and which to leave under oracle management.
 
 \section*{Declarations}
 
@@ -1359,8 +1359,8 @@ formatting assistance. The author is responsible for the content and any errors.
 The research prototype is available at
 \href{https://github.com/nahuaque/residopt}{github.com/nahuaque/residopt}.
 The frozen CSV snapshot used for the benchmark table, together with the run
-commands, solver versions, and seeds, is included in the repository under
-the repository benchmark artifact directory under \texttt{docs/}.
+commands, solver versions, and seeds, is included in the benchmark artifact
+directory under \texttt{docs/}.
 
 \medskip
 \noindent\textbf{License.}
