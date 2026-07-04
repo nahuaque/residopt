@@ -86,6 +86,8 @@ class TrialResult:
     d: int
     activity: float
     target_active_fraction: float | None
+    screened_active_count: int
+    screened_violated_count: int
     robust_tolerance: float
     inner_tolerance: float
     compiled_status: str
@@ -131,6 +133,9 @@ class SummaryResult:
     d: int
     activity: float
     target_active_fraction: float | None
+    screened_active_count: float
+    screened_active_fraction: float
+    screened_violated_count: float
     robust_tolerance: float
     inner_tolerance: float
     compiled_status: str
@@ -175,6 +180,7 @@ class SummaryResult:
     baseline_violated_count: float
     baseline_final_feasible_rate: float
     feasible_inner_ceiling: float | None
+    feasible_inner_ratio: float | None
 
 
 @dataclass(frozen=True)
@@ -187,6 +193,9 @@ class AmortizationResult:
     m: int
     d: int
     target_active_fraction: float | None
+    screened_active_count: int
+    screened_active_fraction: float
+    screened_violated_count: int
     build_seconds: float
     solve_wall_seconds: float
     solver_seconds: float
@@ -248,6 +257,7 @@ AMORTIZATION_CONFIGS = (
 BASELINES = ("eager", "lazy")
 CUT_POLICIES = ("all", "most_violated")
 ROBUST_TOLERANCE_SWEEP = (1e-3, 1e-4, 1e-5, 1e-6, 1e-7)
+REFINED_TOLERANCE_RATIOS = (0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0)
 
 
 def choose_solver() -> str | None:
@@ -457,6 +467,26 @@ def run_compiled(
     )
 
 
+def run_nominal_screen(
+    config: BenchmarkConfig,
+    instance: RegressionInstance,
+    solver: str | None,
+) -> ResidualDiagnostics:
+    x, objective, base_constraints = regression_model(instance)
+    problem = cp.Problem(cp.Minimize(objective), base_constraints)
+    problem.solve(solver=solver, **solve_kwargs(solver, config.solver_tolerance))
+    if x.value is None:
+        return ResidualDiagnostics(
+            max_residual=float("inf"), active_count=0, violated_count=0
+        )
+    return residual_diagnostics(
+        instance.atoms,
+        np.asarray(x.value, dtype=float),
+        robust_tolerance=config.robust_tolerance,
+        active_tolerance=config.active_tolerance,
+    )
+
+
 def evaluate_atoms(
     atoms: Sequence[EllipsoidSupportAtom],
     indices: Sequence[int],
@@ -613,6 +643,7 @@ def run_trial(
     inner_tolerance: float,
 ) -> TrialResult:
     instance = build_instance(config)
+    screened = run_nominal_screen(config, instance, solver)
     compiled = run_compiled(config, instance, solver)
     cutting = run_cutting_plane(
         config,
@@ -662,6 +693,8 @@ def run_trial(
         d=config.d,
         activity=config.activity,
         target_active_fraction=config.target_active_fraction,
+        screened_active_count=screened.active_count,
+        screened_violated_count=screened.violated_count,
         robust_tolerance=config.robust_tolerance,
         inner_tolerance=inner_tolerance,
         compiled_status=compiled.status,
@@ -743,6 +776,15 @@ def summarize_trials(trials: list[TrialResult]) -> list[SummaryResult]:
                 d=first.d,
                 activity=first.activity,
                 target_active_fraction=first.target_active_fraction,
+                screened_active_count=median(
+                    trial.screened_active_count for trial in group
+                ),
+                screened_active_fraction=median(
+                    trial.screened_active_count / trial.m for trial in group
+                ),
+                screened_violated_count=median(
+                    trial.screened_violated_count for trial in group
+                ),
                 robust_tolerance=first.robust_tolerance,
                 inner_tolerance=first.inner_tolerance,
                 compiled_status=status_summary(
@@ -849,6 +891,7 @@ def summarize_trials(trials: list[TrialResult]) -> list[SummaryResult]:
                     trial.baseline_final_feasible for trial in group
                 ),
                 feasible_inner_ceiling=None,
+                feasible_inner_ratio=None,
             )
         )
     ceilings: dict[tuple[str, str, str, float], float] = {}
@@ -876,6 +919,25 @@ def summarize_trials(trials: list[TrialResult]) -> list[SummaryResult]:
                     summary.robust_tolerance,
                 )
             ),
+            feasible_inner_ratio=(
+                ceilings[
+                    (
+                        summary.case,
+                        summary.baseline,
+                        summary.cut_policy,
+                        summary.robust_tolerance,
+                    )
+                ]
+                / summary.robust_tolerance
+                if (
+                    summary.case,
+                    summary.baseline,
+                    summary.cut_policy,
+                    summary.robust_tolerance,
+                )
+                in ceilings
+                else None
+            ),
         )
         for summary in summaries
     ]
@@ -895,6 +957,10 @@ def format_optional_tolerance(value: float | None) -> str:
     return "none" if value is None else f"{value:.0e}"
 
 
+def format_optional_float(value: float | None) -> str:
+    return "none" if value is None else f"{value:.2g}"
+
+
 def format_optional_fraction(value: float | None) -> str:
     return "random" if value is None else f"{100 * value:.0f}%"
 
@@ -910,6 +976,7 @@ def print_table(results: list[SummaryResult]) -> None:
         "m",
         "d",
         "target",
+        "screen%",
         "tight",
         "comp",
         "comp_build",
@@ -936,6 +1003,7 @@ def print_table(results: list[SummaryResult]) -> None:
         "x_gap",
         "resid_b",
         "req_inner",
+        "req_ratio",
         "feas",
         "status",
     )
@@ -950,6 +1018,7 @@ def print_table(results: list[SummaryResult]) -> None:
             str(result.m),
             str(result.d),
             format_optional_fraction(result.target_active_fraction),
+            f"{100 * result.screened_active_fraction:.0f}%",
             f"{result.activity:.2f}",
             f"{result.compiled_total_seconds:.4f}",
             f"{result.compiled_build_seconds:.4f}",
@@ -976,6 +1045,7 @@ def print_table(results: list[SummaryResult]) -> None:
             f"{result.x_gap_l2:.2e}",
             f"{result.baseline_max_residual:.2e}",
             format_optional_tolerance(result.feasible_inner_ceiling),
+            format_optional_float(result.feasible_inner_ratio),
             f"{100 * result.baseline_final_feasible_rate:.0f}%",
             result.baseline_status,
         )
@@ -1017,6 +1087,7 @@ def perturbed_y_values(
 def run_compiled_amortization(
     config: BenchmarkConfig,
     instance: RegressionInstance,
+    screened: ResidualDiagnostics,
     y_values: Sequence[np.ndarray],
     solver: str | None,
 ) -> AmortizationResult:
@@ -1060,6 +1131,9 @@ def run_compiled_amortization(
         m=config.m,
         d=config.d,
         target_active_fraction=config.target_active_fraction,
+        screened_active_count=screened.active_count,
+        screened_active_fraction=screened.active_count / config.m,
+        screened_violated_count=screened.violated_count,
         build_seconds=build_seconds,
         solve_wall_seconds=solve_wall_seconds,
         solver_seconds=solver_seconds,
@@ -1076,14 +1150,35 @@ def run_compiled_amortization(
     )
 
 
+def dropped_cut_pool(
+    config: BenchmarkConfig,
+    instance: RegressionInstance,
+    trace: SolveTrace,
+) -> tuple[tuple[int, np.ndarray], ...]:
+    if trace.x_value.size == 0:
+        return ()
+    active_indices = {
+        index
+        for index, atom in enumerate(instance.atoms)
+        if atom.residual_value(trace.x_value) >= -config.active_tolerance
+    }
+    latest_by_index: dict[int, np.ndarray] = {}
+    for index, point in trace.cut_points:
+        if index in active_indices:
+            latest_by_index[index] = point
+    return tuple(latest_by_index.items())
+
+
 def run_cutting_amortization(
     config: BenchmarkConfig,
     instance: RegressionInstance,
+    screened: ResidualDiagnostics,
     y_values: Sequence[np.ndarray],
     solver: str | None,
     *,
     baseline: str,
     warm_cuts: bool,
+    drop_inactive_cuts: bool,
 ) -> AmortizationResult:
     cut_pool: tuple[tuple[int, np.ndarray], ...] = ()
     solve_times: list[float] = []
@@ -1126,9 +1221,18 @@ def run_cutting_amortization(
             )
             feasible.append(diag.max_residual <= config.robust_tolerance)
         if warm_cuts:
-            cut_pool = trace.cut_points
+            cut_pool = (
+                dropped_cut_pool(config, instance, trace)
+                if drop_inactive_cuts
+                else trace.cut_points
+            )
 
-    strategy = f"cut_{'warm' if warm_cuts else 'scratch'}_{baseline}"
+    if not warm_cuts:
+        strategy = f"cut_scratch_{baseline}"
+    elif drop_inactive_cuts:
+        strategy = f"cut_warm_drop_{baseline}"
+    else:
+        strategy = f"cut_warm_{baseline}"
     return AmortizationResult(
         case=config.name,
         strategy=strategy,
@@ -1138,6 +1242,9 @@ def run_cutting_amortization(
         m=config.m,
         d=config.d,
         target_active_fraction=config.target_active_fraction,
+        screened_active_count=screened.active_count,
+        screened_active_fraction=screened.active_count / config.m,
+        screened_violated_count=screened.violated_count,
         build_seconds=build_seconds,
         solve_wall_seconds=solve_wall_seconds,
         solver_seconds=solver_seconds,
@@ -1164,29 +1271,48 @@ def run_amortization_suite(
     rows: list[AmortizationResult] = []
     for config in configs:
         instance = build_instance(config)
+        screened = run_nominal_screen(config, instance, solver)
         y_values = perturbed_y_values(
             instance, seed=config.seed, workload_size=workload_size
         )
-        rows.append(run_compiled_amortization(config, instance, y_values, solver))
+        rows.append(
+            run_compiled_amortization(config, instance, screened, y_values, solver)
+        )
         for baseline in baselines:
             rows.append(
                 run_cutting_amortization(
                     config,
                     instance,
+                    screened,
                     y_values,
                     solver,
                     baseline=baseline,
                     warm_cuts=False,
+                    drop_inactive_cuts=False,
                 )
             )
             rows.append(
                 run_cutting_amortization(
                     config,
                     instance,
+                    screened,
                     y_values,
                     solver,
                     baseline=baseline,
                     warm_cuts=True,
+                    drop_inactive_cuts=False,
+                )
+            )
+            rows.append(
+                run_cutting_amortization(
+                    config,
+                    instance,
+                    screened,
+                    y_values,
+                    solver,
+                    baseline=baseline,
+                    warm_cuts=True,
+                    drop_inactive_cuts=True,
                 )
             )
     return rows
@@ -1200,6 +1326,7 @@ def print_amortization_table(results: Sequence[AmortizationResult]) -> None:
         "m",
         "d",
         "target",
+        "screen%",
         "build",
         "solve",
         "core",
@@ -1222,6 +1349,7 @@ def print_amortization_table(results: Sequence[AmortizationResult]) -> None:
             str(result.m),
             str(result.d),
             format_optional_fraction(result.target_active_fraction),
+            f"{100 * result.screened_active_fraction:.0f}%",
             f"{result.build_seconds:.4f}",
             f"{result.solve_wall_seconds:.4f}",
             f"{result.solver_seconds:.4f}",
@@ -1301,6 +1429,11 @@ def parse_args() -> argparse.Namespace:
         help="Sweep requested robust tolerances and inner oracle tolerances together.",
     )
     parser.add_argument(
+        "--refined-tolerance-sweep",
+        action="store_true",
+        help="Use inner tolerances at fixed ratios around each requested tolerance.",
+    )
+    parser.add_argument(
         "--workload-size",
         type=int,
         default=50,
@@ -1343,7 +1476,7 @@ def main() -> None:
     for repeat in range(args.repeat):
         for config in configs:
             configured_tolerances = [config]
-            if args.robust_tolerance_sweep:
+            if args.robust_tolerance_sweep or args.refined_tolerance_sweep:
                 configured_tolerances = [
                     replace(
                         config,
@@ -1364,6 +1497,13 @@ def main() -> None:
                         for tolerance in (1e-2, *ROBUST_TOLERANCE_SWEEP, 1e-8)
                         if tolerance >= 0.1 * tolerance_config.robust_tolerance
                     ]
+                if args.refined_tolerance_sweep:
+                    inner_tolerances = sorted(
+                        {
+                            ratio * tolerance_config.robust_tolerance
+                            for ratio in REFINED_TOLERANCE_RATIOS
+                        }
+                    )
                 for baseline in baselines:
                     for inner_tolerance in inner_tolerances:
                         trials.append(

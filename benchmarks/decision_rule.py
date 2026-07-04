@@ -10,10 +10,16 @@ from pathlib import Path
 from typing import Sequence
 
 import numpy as np
+from sklearn.linear_model import Ridge
+from sklearn.model_selection import LeaveOneGroupOut
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 
 
 @dataclass(frozen=True)
 class DecisionRow:
+    protocol: str
+    fold: str
     source: str
     case: str
     family: str
@@ -36,7 +42,9 @@ def parse_float(row: dict[str, str], name: str, default: float = 0.0) -> float:
 
 
 def row_family(row: dict[str, str]) -> str:
-    return "quadratic" if "oracle_iterations" in row else "socp"
+    if "oracle_iterations" in row or "target_tight_fraction" in row:
+        return "quadratic"
+    return "socp"
 
 
 def row_key(row: dict[str, str], source: Path) -> tuple[str, str, str, str]:
@@ -48,31 +56,143 @@ def row_key(row: dict[str, str], source: Path) -> tuple[str, str, str, str]:
     )
 
 
-def feature_vector(row: dict[str, str]) -> np.ndarray:
+def screened_active_fraction(row: dict[str, str]) -> float:
+    if "screened_active_fraction" in row:
+        return parse_float(row, "screened_active_fraction", 0.0)
+    if "target_active_fraction" in row:
+        return parse_float(row, "target_active_fraction", 0.0)
+    if "target_tight_fraction" in row:
+        return parse_float(row, "target_tight_fraction", 0.0)
+    return parse_float(row, "compiled_active_fraction", 0.0)
+
+
+def expected_resolves(row: dict[str, str]) -> float:
+    return max(1.0, parse_float(row, "workload_size", 1.0))
+
+
+def feature_vector(row: dict[str, str], *, feature_set: str) -> np.ndarray:
     family = row_family(row)
     is_quadratic = 1.0 if family == "quadratic" else 0.0
     is_socp = 1.0 - is_quadratic
     m = max(1.0, parse_float(row, "m", 1.0))
     d = max(1.0, parse_float(row, "d", 1.0))
-    active = parse_float(row, "compiled_active_fraction", 0.0)
-    oracle_calls = max(1.0, parse_float(row, "oracle_calls", m))
-    oracle_iterations = max(0.0, parse_float(row, "oracle_iterations", 0.0))
-    inner_tolerance = max(1e-12, parse_float(row, "inner_tolerance", 1e-5))
-    return np.array(
-        [
-            1.0,
-            is_quadratic,
-            math.log1p(m),
-            math.log1p(d),
-            active,
-            is_socp * math.log1p(m * (d + 1.0) ** 2),
-            is_quadratic * math.log1p(m * (d + 1.0) ** 3),
-            math.log1p(oracle_calls),
-            is_quadratic * math.log1p(oracle_iterations),
-            math.log(1.0 / inner_tolerance),
-        ],
-        dtype=float,
+    active = screened_active_fraction(row)
+    resolves = expected_resolves(row)
+    features = [
+        1.0,
+        is_quadratic,
+        math.log1p(m),
+        math.log1p(d),
+        active,
+        active * math.log1p(m),
+        is_socp * math.log1p(m * (d + 1.0) ** 2),
+        is_quadratic * math.log1p(m * (d + 1.0) ** 3),
+        math.log1p(resolves),
+    ]
+    if feature_set == "leaky":
+        oracle_calls = max(1.0, parse_float(row, "oracle_calls", m))
+        oracle_iterations = max(0.0, parse_float(row, "oracle_iterations", 0.0))
+        inner_tolerance = max(1e-12, parse_float(row, "inner_tolerance", 1e-5))
+        features.extend(
+            [
+                math.log1p(oracle_calls),
+                is_quadratic * math.log1p(oracle_iterations),
+                math.log(1.0 / inner_tolerance),
+            ]
+        )
+    return np.array(features, dtype=float)
+
+
+def suite_name(source: Path) -> str:
+    return source.stem
+
+
+def predict_rows(
+    *,
+    train: Sequence[tuple[Path, dict[str, str]]],
+    test: Sequence[tuple[Path, dict[str, str]]],
+    target: str,
+    penalty: float,
+    feature_set: str,
+    protocol: str,
+    fold: str,
+    include_train_predictions: bool,
+) -> list[DecisionRow]:
+    if not train or not test:
+        raise ValueError("need nonempty train and heldout rows")
+
+    x_train = np.vstack(
+        [feature_vector(row, feature_set=feature_set) for _, row in train]
     )
+    y_train = np.array(
+        [target_log_uplift(row, target) for _, row in train], dtype=float
+    )
+    model = fit_model(x_train, y_train, penalty)
+
+    split_rows: list[tuple[str, Sequence[tuple[Path, dict[str, str]]]]] = [
+        ("heldout", test)
+    ]
+    if include_train_predictions:
+        split_rows.insert(0, ("train", train))
+
+    output: list[DecisionRow] = []
+    for split, rows in split_rows:
+        for source, row in rows:
+            actual = target_log_uplift(row, target)
+            x_row = feature_vector(row, feature_set=feature_set).reshape(1, -1)
+            predicted = float(model.predict(x_row)[0])
+            actual_winner = "compile" if actual > 0.0 else "oracle"
+            predicted_winner = "compile" if predicted > 0.0 else "oracle"
+            output.append(
+                DecisionRow(
+                    protocol=protocol,
+                    fold=fold,
+                    source=source.name,
+                    case=row.get("case", ""),
+                    family=row_family(row),
+                    baseline=row.get("baseline", ""),
+                    cut_policy=row.get("cut_policy", ""),
+                    split=split,
+                    target=target,
+                    actual_winner=actual_winner,
+                    predicted_winner=predicted_winner,
+                    actual_log_uplift=actual,
+                    predicted_log_uplift=predicted,
+                    correct=actual_winner == predicted_winner,
+                )
+            )
+    return output
+
+
+def alternating_split(
+    ordered: Sequence[tuple[Path, dict[str, str]]],
+) -> tuple[list[tuple[Path, dict[str, str]]], list[tuple[Path, dict[str, str]]]]:
+    return (
+        [item for index, item in enumerate(ordered) if index % 2 == 0],
+        [item for index, item in enumerate(ordered) if index % 2 == 1],
+    )
+
+
+def leave_one_suite_out_splits(
+    ordered: Sequence[tuple[Path, dict[str, str]]],
+) -> list[
+    tuple[str, list[tuple[Path, dict[str, str]]], list[tuple[Path, dict[str, str]]]]
+]:
+    groups = np.array([suite_name(source) for source, _ in ordered])
+    logo = LeaveOneGroupOut()
+    splits = []
+    for train_indices, test_indices in logo.split(
+        np.zeros(len(ordered)), groups=groups
+    ):
+        fold = str(groups[test_indices[0]])
+        splits.append(
+            (
+                fold,
+                [ordered[index] for index in train_indices],
+                [ordered[index] for index in test_indices],
+            )
+        )
+    return splits
 
 
 def target_log_uplift(row: dict[str, str], target: str) -> float:
@@ -98,7 +218,17 @@ def load_rows(
     for path in paths:
         with path.open(newline="") as handle:
             reader = csv.DictReader(handle)
-            for row in reader:
+            file_rows = list(reader)
+            if reader.fieldnames and {"strategy", "total_seconds"} <= set(
+                reader.fieldnames
+            ):
+                rows.extend(
+                    (path, row)
+                    for row in amortization_decision_rows(file_rows)
+                    if include_infeasible or is_verified(row)
+                )
+                continue
+            for row in file_rows:
                 if (
                     "uplift" in row
                     and "m" in row
@@ -109,10 +239,53 @@ def load_rows(
     return rows
 
 
-def fit_ridge(features: np.ndarray, target: np.ndarray, penalty: float) -> np.ndarray:
-    regularizer = penalty * np.eye(features.shape[1])
-    regularizer[0, 0] = 0.0
-    return np.linalg.solve(features.T @ features + regularizer, features.T @ target)
+def amortization_decision_rows(
+    rows: Sequence[dict[str, str]],
+) -> list[dict[str, str]]:
+    by_case: dict[str, list[dict[str, str]]] = {}
+    for row in rows:
+        by_case.setdefault(row.get("case", ""), []).append(row)
+
+    decisions: list[dict[str, str]] = []
+    for case_rows in by_case.values():
+        compiled = next(
+            (row for row in case_rows if row.get("strategy") == "compiled_cached"),
+            None,
+        )
+        if compiled is None:
+            continue
+        compiled_total = parse_float(compiled, "total_seconds", 0.0)
+        compiled_core = parse_float(compiled, "solver_seconds", 0.0)
+        for row in case_rows:
+            strategy = row.get("strategy", "")
+            if not strategy.startswith("cut_"):
+                continue
+            oracle_total = parse_float(row, "total_seconds", 0.0)
+            oracle_core = parse_float(row, "solver_seconds", 0.0) + parse_float(
+                row, "oracle_seconds", 0.0
+            )
+            decision = dict(row)
+            decision["baseline"] = strategy
+            decision["cut_policy"] = strategy.removeprefix("cut_")
+            decision["uplift"] = str(safe_ratio(oracle_total, compiled_total))
+            decision["core_uplift"] = str(safe_ratio(oracle_core, compiled_core))
+            decision["baseline_final_feasible_rate"] = row.get("feasible_rate", "1.0")
+            decision["baseline_status"] = ""
+            decision["screened_active_fraction"] = str(screened_active_fraction(row))
+            decisions.append(decision)
+    return decisions
+
+
+def safe_ratio(numerator: float, denominator: float) -> float:
+    if denominator <= 0.0:
+        return 1.0
+    return numerator / denominator
+
+
+def fit_model(features: np.ndarray, target: np.ndarray, penalty: float) -> object:
+    model = make_pipeline(StandardScaler(), Ridge(alpha=penalty))
+    model.fit(features, target)
+    return model
 
 
 def validate(
@@ -120,42 +293,37 @@ def validate(
     *,
     target: str,
     penalty: float,
+    feature_set: str,
+    protocol: str,
 ) -> list[DecisionRow]:
     ordered = sorted(rows, key=lambda item: row_key(item[1], item[0]))
-    train = [item for index, item in enumerate(ordered) if index % 2 == 0]
-    test = [item for index, item in enumerate(ordered) if index % 2 == 1]
-    if not train or not test:
-        raise ValueError("need at least two usable benchmark rows")
-
-    x_train = np.vstack([feature_vector(row) for _, row in train])
-    y_train = np.array(
-        [target_log_uplift(row, target) for _, row in train], dtype=float
-    )
-    coefficients = fit_ridge(x_train, y_train, penalty)
+    if protocol == "alternate":
+        train, test = alternating_split(ordered)
+        return predict_rows(
+            train=train,
+            test=test,
+            target=target,
+            penalty=penalty,
+            feature_set=feature_set,
+            protocol=protocol,
+            fold="alternate",
+            include_train_predictions=True,
+        )
 
     output: list[DecisionRow] = []
-    for split, split_rows in (("train", train), ("heldout", test)):
-        for source, row in split_rows:
-            actual = target_log_uplift(row, target)
-            predicted = float(feature_vector(row) @ coefficients)
-            actual_winner = "compile" if actual > 0.0 else "oracle"
-            predicted_winner = "compile" if predicted > 0.0 else "oracle"
-            output.append(
-                DecisionRow(
-                    source=source.name,
-                    case=row.get("case", ""),
-                    family=row_family(row),
-                    baseline=row.get("baseline", ""),
-                    cut_policy=row.get("cut_policy", ""),
-                    split=split,
-                    target=target,
-                    actual_winner=actual_winner,
-                    predicted_winner=predicted_winner,
-                    actual_log_uplift=actual,
-                    predicted_log_uplift=predicted,
-                    correct=actual_winner == predicted_winner,
-                )
+    for fold, train, test in leave_one_suite_out_splits(ordered):
+        output.extend(
+            predict_rows(
+                train=train,
+                test=test,
+                target=target,
+                penalty=penalty,
+                feature_set=feature_set,
+                protocol=protocol,
+                fold=fold,
+                include_train_predictions=False,
             )
+        )
     return output
 
 
@@ -171,12 +339,22 @@ def write_csv(path: Path, rows: Sequence[DecisionRow]) -> None:
 
 
 def print_summary(rows: Sequence[DecisionRow]) -> None:
-    for split in ("train", "heldout"):
+    for split in sorted({row.split for row in rows}):
         split_rows = [row for row in rows if row.split == split]
         accuracy = sum(row.correct for row in split_rows) / len(split_rows)
         print(
             f"{split}: {sum(row.correct for row in split_rows)}/{len(split_rows)} ({accuracy:.0%})"
         )
+    if any(row.protocol == "leave-one-suite-out" for row in rows):
+        print("heldout by suite:")
+        for fold in sorted({row.fold for row in rows}):
+            fold_rows = [
+                row for row in rows if row.fold == fold and row.split == "heldout"
+            ]
+            accuracy = sum(row.correct for row in fold_rows) / len(fold_rows)
+            print(
+                f"  {fold}: {sum(row.correct for row in fold_rows)}/{len(fold_rows)} ({accuracy:.0%})"
+            )
     print("heldout misses:")
     for row in rows:
         if row.split == "heldout" and not row.correct:
@@ -190,6 +368,17 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("csv", nargs="+", type=Path, help="Benchmark summary CSVs.")
     parser.add_argument("--target", choices=("wall", "core"), default="core")
+    parser.add_argument(
+        "--feature-set",
+        choices=("apriori", "leaky"),
+        default="apriori",
+        help="Use deployable pre-baseline features, or include post-hoc baseline counters.",
+    )
+    parser.add_argument(
+        "--protocol",
+        choices=("leave-one-suite-out", "alternate"),
+        default="leave-one-suite-out",
+    )
     parser.add_argument("--include-infeasible", action="store_true")
     parser.add_argument("--penalty", type=float, default=1e-3)
     parser.add_argument("--out", type=Path, help="Write row-level predictions to CSV.")
@@ -199,7 +388,13 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     rows = load_rows(args.csv, include_infeasible=args.include_infeasible)
-    decisions = validate(rows, target=args.target, penalty=args.penalty)
+    decisions = validate(
+        rows,
+        target=args.target,
+        penalty=args.penalty,
+        feature_set=args.feature_set,
+        protocol=args.protocol,
+    )
     print_summary(decisions)
     if args.out:
         write_csv(args.out, decisions)

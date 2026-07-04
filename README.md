@@ -71,11 +71,11 @@ final robust feasibility check for that case and baseline. Rows with status
 the oracle loop reported convergence at its inner tolerance but failed the final
 pessimization pass at the requested robust tolerance.
 
-To sweep requested robust tolerances and verify the empirical coupling
-`inner <= outer`:
+To sweep requested robust tolerances with a refined ratio grid and verify the
+empirical coupling `inner = O(outer)`:
 
 ```bash
-uv run python benchmarks/ellipsoid_support.py --case large --baseline eager --robust-tolerance-sweep --repeat 2 --csv tmp/benchmarks/ellipsoid_tolerance_law.csv
+uv run python benchmarks/ellipsoid_support.py --case large --baseline eager --refined-tolerance-sweep --repeat 2 --csv tmp/benchmarks/ellipsoid_tolerance_refined.csv
 ```
 
 To test repeated-solve amortization for exact SOCP atoms:
@@ -98,14 +98,23 @@ where inner-oracle work is not just a closed-form norm evaluation.
 To generate the fixed-activity quadratic `m x d` crossover grid:
 
 ```bash
-uv run python benchmarks/quadratic_ellipsoid.py --suite grid --repeat 2 --baseline eager --csv tmp/benchmarks/quadratic_grid.csv
+uv run python benchmarks/quadratic_ellipsoid.py --suite grid --repeat 5 --baseline eager --csv tmp/benchmarks/quadratic_grid.csv
+```
+
+To test repeated-solve amortization for quadratic S-lemma SDP atoms:
+
+```bash
+uv run python benchmarks/quadratic_ellipsoid.py --suite amortization --workload-size 50 --baseline lazy --csv tmp/benchmarks/quadratic_amortization.csv
 ```
 
 To validate the empirical decision rule on generated summary CSVs:
 
 ```bash
-uv run python benchmarks/decision_rule.py tmp/benchmarks/ellipsoid_smoke.csv tmp/benchmarks/ellipsoid_scale_m200.csv tmp/benchmarks/ellipsoid_activity.csv tmp/benchmarks/quadratic_smoke.csv tmp/benchmarks/quadratic_scale.csv tmp/benchmarks/quadratic_activity_controlled.csv tmp/benchmarks/quadratic_grid.csv --target core --out tmp/benchmarks/decision_rule_core.csv
+uv run python benchmarks/decision_rule.py tmp/benchmarks/ellipsoid_smoke.csv tmp/benchmarks/ellipsoid_scale_m200.csv tmp/benchmarks/ellipsoid_activity.csv tmp/benchmarks/ellipsoid_amortization.csv tmp/benchmarks/quadratic_smoke.csv tmp/benchmarks/quadratic_scale.csv tmp/benchmarks/quadratic_activity_controlled.csv tmp/benchmarks/quadratic_grid.csv tmp/benchmarks/quadratic_amortization.csv --target core --out tmp/benchmarks/decision_rule_core_apriori_loso.csv
 ```
+
+By default the validator uses deployable pre-baseline features and
+leave-one-suite-out validation; pass `--feature-set leaky` only for diagnostics.
 
 See `docs/BenchmarkAnalysis.md` for the current benchmark interpretation and
 reproduction commands.

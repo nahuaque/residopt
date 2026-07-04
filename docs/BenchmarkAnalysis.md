@@ -14,25 +14,30 @@ git; rerun the commands at the end of this document to regenerate the tables.
 
 ## Executive Summary
 
+- The old quadratic activity table was confounded by a saturating generator. It
+  has been replaced by a controlled generator where observed activity matches
+  the target activity exactly. In that repaired suite, quadratic core uplift
+  rises from `1.93x` at 25% active atoms to `4.47x` at 100% active atoms.
 - The quadratic S-lemma suite now has a fixed-activity `m x d` grid. At 50%
   active atoms, the solver-core crossover is driven primarily by SDP block size
   `d`: core uplift is above `1.0x` for `d = 4, 8`, near parity around `d = 12`,
-  and below `1.0x` at `d = 20`.
-- The old quadratic activity table was confounded by a saturating generator. It
-  has been replaced by a controlled generator where observed activity matches
-  the target activity exactly.
+  and below `1.0x` at `d = 20`. Wall time remains below `1.0x` throughout this
+  grid because CVXPY modeling overhead dominates these small SDP instances.
 - The SOCP activity sweep says something precise: core timings are roughly at
   parity across the sweep. For analytic ellipsoid support oracles, wall-time
   loss is mostly the modeling layer and amortization is decisive.
 - The requested-tolerance sweep turns the tolerance observation into a law:
   across requested robust tolerances from `1e-3` to `1e-7`, the largest verified
-  inner oracle tolerance tracks the requested tolerance one-for-one.
-- The 50-solve amortization run is mixed in the right way. Cached compilation
-  wins decisively for the 50% active SOCP workload, but still loses to scratch
-  lazy cutting planes on low-activity `m200_d50`.
-- A first empirical decision-rule validator now exists. On verified benchmark
-  rows, it predicts held-out winners at 18/20 for core-time uplift and 18/20 for
-  wall-time uplift.
+  inner oracle tolerance tracks the requested tolerance within a measured
+  constant `c in [1, 2]`.
+- The repeated-solve amortization runs are mixed in the right way. Cached
+  compilation wins the 50% active SOCP workload and the quadratic `d = 8`
+  workload. On low-activity `m200_d50`, carrying all warm cuts explodes, while
+  dropping inactive cuts beats both full compilation and scratch cutting.
+- The decision-rule validator has been de-leaked. It now uses only deployable
+  features and leave-one-suite-out validation. The honest held-out accuracies
+  are 42/49 for core-time winners and 35/49 for wall-time winners, which is a
+  useful warning that wall-time modeling overhead needs explicit treatment.
 
 ## Metrics
 
@@ -75,7 +80,7 @@ conic solve cost from Python/CVXPY canonicalization overhead.
 Command:
 
 ```bash
-uv run python benchmarks/quadratic_ellipsoid.py --suite grid --repeat 2 --baseline eager --csv tmp/benchmarks/quadratic_grid.csv --raw-csv tmp/benchmarks/quadratic_grid_raw.csv
+uv run python benchmarks/quadratic_ellipsoid.py --suite grid --repeat 5 --baseline eager --csv tmp/benchmarks/quadratic_grid.csv --raw-csv tmp/benchmarks/quadratic_grid_raw.csv
 ```
 
 The grid holds observed activity at 50% while varying `m` and `d`. This removes
@@ -86,24 +91,27 @@ Solver-core uplift:
 
 | m \ d | 4 | 8 | 12 | 20 |
 |---:|---:|---:|---:|---:|
-| 6 | 2.44x | 1.45x | 1.09x | 0.69x |
-| 12 | 2.52x | 1.47x | 0.86x | 0.61x |
-| 20 | 2.71x | 1.08x | 0.97x | 0.52x |
-| 40 | 2.37x | 1.08x | 0.77x | 0.48x |
+| 6 | 2.37x | 1.49x | 1.11x | 0.66x |
+| 12 | 2.40x | 1.44x | 0.87x | 0.61x |
+| 20 | 2.64x | 1.12x | 0.99x | 0.52x |
+| 40 | 2.38x | 1.06x | 0.79x | 0.49x |
 
 Wall-time uplift:
 
 | m \ d | 4 | 8 | 12 | 20 |
 |---:|---:|---:|---:|---:|
-| 6 | 0.84x | 0.83x | 0.83x | 0.78x |
-| 12 | 0.67x | 0.64x | 0.51x | 0.57x |
-| 20 | 0.53x | 0.44x | 0.51x | 0.45x |
-| 40 | 0.44x | 0.42x | 0.39x | 0.33x |
+| 6 | 0.89x | 0.84x | 0.85x | 0.77x |
+| 12 | 0.68x | 0.65x | 0.61x | 0.58x |
+| 20 | 0.54x | 0.51x | 0.50x | 0.46x |
+| 40 | 0.44x | 0.42x | 0.39x | 0.36x |
 
 Interpretation:
 
 - The solver-core crossover is mostly a `d` effect. For all `m`, `d = 4` wins,
   `d = 8` is still favorable or near favorable, and `d = 20` loses.
+- At fixed `d`, increasing `m` weakly hurts the comparison once `d >= 8`; the
+  block-size story is dominant, but the number of emitted SDP blocks is not
+  free.
 - Wall time is below `1.0x` in this controlled grid because CVXPY modeling
   overhead dominates at these problem sizes and the controlled oracle is still
   relatively cheap.
@@ -114,8 +122,8 @@ The older scale rows are still useful as a natural random instance check:
 
 | case | m | d | comp | comp_core | cut | cut_core+orc | uplift | core_up | active |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| q_m12_d8 | 12 | 8 | 0.0316 | 0.0097 | 0.0662 | 0.0123 | 2.07x | 1.30x | 58% |
-| q_m20_d12 | 20 | 12 | 0.1039 | 0.0656 | 0.0719 | 0.0169 | 0.72x | 0.26x | 40% |
+| q_m12_d8 | 12 | 8 | 0.0307 | 0.0093 | 0.0620 | 0.0117 | 2.02x | 1.25x | 58% |
+| q_m20_d12 | 20 | 12 | 0.0987 | 0.0636 | 0.0703 | 0.0164 | 0.71x | 0.26x | 40% |
 
 The grid explains why that old pair should not be read as a clean surface:
 changing `d` is enough to move the core comparison, but active fraction and
@@ -135,10 +143,10 @@ but the active set is controlled directly.
 
 | target active | observed active | uplift | core_up | iters | oracle_it |
 |---:|---:|---:|---:|---:|---:|
-| 25% | 25% | 1.05x | 1.81x | 6 | 428 |
-| 50% | 50% | 1.06x | 2.30x | 5 | 738 |
-| 75% | 75% | 0.96x | 2.86x | 4 | 931 |
-| 100% | 100% | 1.40x | 4.31x | 5 | 1493 |
+| 25% | 25% | 1.11x | 1.93x | 6 | 428 |
+| 50% | 50% | 1.03x | 2.26x | 5 | 738 |
+| 75% | 75% | 0.91x | 2.81x | 4 | 931 |
+| 100% | 100% | 1.38x | 4.47x | 5 | 1493 |
 
 Interpretation:
 
@@ -157,31 +165,34 @@ The previous `tmp/benchmarks/quadratic_activity.csv` table is superseded by
 Command:
 
 ```bash
-uv run python benchmarks/ellipsoid_support.py --case large --baseline eager --robust-tolerance-sweep --repeat 2 --csv tmp/benchmarks/ellipsoid_tolerance_law.csv --raw-csv tmp/benchmarks/ellipsoid_tolerance_law_raw.csv
+uv run python benchmarks/ellipsoid_support.py --case large --baseline eager --refined-tolerance-sweep --repeat 2 --csv tmp/benchmarks/ellipsoid_tolerance_refined.csv --raw-csv tmp/benchmarks/ellipsoid_tolerance_refined_raw.csv
 ```
 
 For each requested robust feasibility tolerance `epsilon`, the harness sweeps
 inner oracle tolerances and records the largest inner tolerance that passes a
 final full pessimization check.
 
-| requested epsilon | largest verified inner delta | first loose failing delta |
-|---:|---:|---:|
-| 1e-3 | 1e-3 | 1e-2 |
-| 1e-4 | 1e-4 | 1e-3 |
-| 1e-5 | 1e-5 | 1e-4 |
-| 1e-6 | 1e-6 | 1e-5 |
-| 1e-7 | 1e-7 | 1e-6 |
+| requested epsilon | largest verified inner delta | delta / epsilon | first loose failing delta |
+|---:|---:|---:|---:|
+| 1e-3 | 1e-3 | 1.0 | 2e-3 |
+| 1e-4 | 1e-4 | 1.0 | 2e-4 |
+| 1e-5 | 2e-5 | 2.0 | 5e-5 |
+| 1e-6 | 1e-6 | 1.0 | 2e-6 |
+| 1e-7 | 1e-7 | 1.0 | 2e-7 |
 
 This is the quantitative form of the tolerance-coupling claim:
 
 ```text
-delta(epsilon) <= epsilon
+delta(epsilon) <= c * epsilon, with measured c in [1, 2]
 ```
 
 The cost model must therefore price oracle work at the inner tolerance required
 by the requested robust feasibility tolerance. In code, this is exposed as
 `residopt.required_inner_tolerance(epsilon)`, and the `OracleCostEstimate`
 already prices oracle cost as a function of tolerance through `log(1 / delta)`.
+The conservative implementation rule remains `delta <= epsilon`; the refined
+sweep shows that the empirical constant is close to one rather than a decade
+artifact.
 
 ## SOCP Activity And Scale
 
@@ -197,15 +208,15 @@ for analytic ellipsoid support atoms.
 
 | target active | observed active | comp | cut | uplift | core_up | iters | cuts |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 5% | 5% | 0.0698 | 0.0196 | 0.28x | 0.86x | 5 | 12 |
-| 10% | 10% | 0.0652 | 0.0181 | 0.28x | 1.17x | 4 | 19 |
-| 25% | 25% | 0.0831 | 0.0260 | 0.33x | 1.03x | 4 | 48 |
-| 50% | 50% | 0.0681 | 0.0403 | 0.59x | 1.04x | 4 | 95 |
-| 75% | 75% | 0.0689 | 0.0524 | 0.76x | 1.20x | 4 | 122 |
-| 90% | 90% | 0.0712 | 0.0360 | 0.51x | 0.96x | 3 | 109 |
+| 5% | 5% | 0.0676 | 0.0198 | 0.29x | 0.90x | 5 | 12 |
+| 10% | 10% | 0.0758 | 0.0189 | 0.25x | 1.23x | 4 | 19 |
+| 25% | 25% | 0.0851 | 0.0275 | 0.32x | 1.12x | 4 | 48 |
+| 50% | 50% | 0.0682 | 0.0412 | 0.59x | 1.05x | 4 | 95 |
+| 75% | 75% | 0.0706 | 0.0537 | 0.76x | 1.20x | 4 | 122 |
+| 90% | 90% | 0.0716 | 0.0369 | 0.51x | 1.00x | 3 | 109 |
 
 The key point is not a monotone wall-time curve. The key point is that
-`core_up` sits in a narrow `0.86x` to `1.20x` band. Once CVXPY overhead is
+`core_up` sits in a narrow `0.90x` to `1.23x` band. Once CVXPY overhead is
 excluded, compiled and cutting-plane methods are roughly the same speed for
 exact SOCP atoms with analytic pessimizers at this scale. The compile decision
 is therefore dominated by active fraction and amortization, not by conic
@@ -215,8 +226,8 @@ The `m200_d50` row is the important one-shot counterexample:
 
 | case | baseline | m | d | comp | cut | uplift | core_up | active | oracles | cuts |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| m200_d50 | eager | 200 | 50 | 0.8129 | 0.2978 | 0.37x | 0.18x | 10% | 1200 | 319 |
-| m200_d50 | lazy | 200 | 50 | 0.7801 | 0.2849 | 0.36x | 0.14x | 10% | 700 | 318 |
+| m200_d50 | eager | 200 | 50 | 0.7869 | 0.3024 | 0.38x | 0.19x | 10% | 1200 | 319 |
+| m200_d50 | lazy | 200 | 50 | 0.7724 | 0.2661 | 0.34x | 0.14x | 10% | 700 | 318 |
 
 The lazy baseline reduces oracle calls from 1200 to 700 without changing the
 final active set or feasibility. That is empirical license for using a single
@@ -233,61 +244,103 @@ uv run python benchmarks/ellipsoid_support.py --suite amortization --workload-si
 
 This suite perturbs the data vector over 50 solves while keeping the robust
 structure fixed. It compares a cached parameterized compiled model, scratch lazy
-cutting planes, and lazy cutting planes with carried warm cuts.
+cutting planes, lazy cutting planes with carried warm cuts, and a drop-inactive
+warm-cut policy.
 
-| case | strategy | total | median marginal | mean oracles | mean cuts | final cut pool |
-|---|---|---:|---:|---:|---:|---:|
-| amort_active_050 | compiled_cached | 0.39 | 0.0061 | 0.0 | 0.0 | 0 |
-| amort_active_050 | cut_scratch_lazy | 2.70 | 0.0532 | 299.0 | 93.5 | 0 |
-| amort_active_050 | cut_warm_lazy | 0.93 | 0.0174 | 84.4 | 95.0 | 95 |
-| amort_m200_d50 | compiled_cached | 21.34 | 0.3921 | 0.0 | 0.0 | 0 |
-| amort_m200_d50 | cut_scratch_lazy | 15.83 | 0.3235 | 818.6 | 317.6 | 0 |
-| amort_m200_d50 | cut_warm_lazy | 34.62 | 0.7108 | 517.7 | 1092.9 | 1767 |
+| case | strategy | screen | total | median marginal | mean oracles | mean cuts | final cut pool |
+|---|---|---:|---:|---:|---:|---:|---:|
+| amort_active_050 | compiled_cached | 50% | 0.382 | 0.0060 | 0.0 | 0.0 | 0 |
+| amort_active_050 | cut_scratch_lazy | 50% | 2.673 | 0.0526 | 299.0 | 93.5 | 0 |
+| amort_active_050 | cut_warm_lazy | 50% | 0.932 | 0.0174 | 84.4 | 95.0 | 95 |
+| amort_active_050 | cut_warm_drop_lazy | 50% | 0.521 | 0.0092 | 84.4 | 41.1 | 40 |
+| amort_m200_d50 | compiled_cached | 100% | 22.400 | 0.4176 | 0.0 | 0.0 | 0 |
+| amort_m200_d50 | cut_scratch_lazy | 100% | 16.019 | 0.3251 | 818.6 | 317.6 | 0 |
+| amort_m200_d50 | cut_warm_lazy | 100% | 35.262 | 0.7317 | 517.7 | 1092.9 | 1767 |
+| amort_m200_d50 | cut_warm_drop_lazy | 100% | 6.008 | 0.1065 | 617.0 | 111.6 | 18 |
 
 Interpretation:
 
 - Repeated solves make compilation clearly worthwhile when the SOCP active
-  fraction is substantial: cached compilation is about 6.9x faster than scratch
+  fraction is substantial: cached compilation is about 7.0x faster than scratch
   lazy cutting and about 2.4x faster than warm lazy cutting on
   `amort_active_050`.
-- Repeated solves do not rescue all low-activity cases. On `amort_m200_d50`,
-  scratch lazy cutting remains faster than cached compilation because the
-  compiled model carries all 200 large cone blocks each solve.
+- Repeated solves do not rescue full compilation on all low-activity cases. On
+  `amort_m200_d50`, the cached compiled marginal solve is about the same scale
+  as the one-shot solve, and full compilation still pays for all 200 large cone
+  blocks each time.
+- The nominal screen is conservative on the random `m200_d50` workload: it marks
+  all atoms active, while the final robust solution has a much smaller active
+  set. That is useful but also explains why the current decision rule overcalls
+  compilation on some SOCP wall-time rows.
 - Warm cuts are not automatically better. On `amort_m200_d50`, carrying every
   cut creates a pool of 1767 cuts and is slower than both scratch cutting and
-  compilation. A production hybrid needs aggregation or dropping.
+  compilation.
+- The drop-inactive policy is the important new row. It reduces the `m200_d50`
+  final cut pool from 1767 to 18 and total time from 35.3s to 6.01s. This is
+  the empirical basis for making the hybrid screen lazy and cheap.
 
 The practical SOCP rule is therefore:
 
 ```text
 one-shot + low activity + analytic oracle -> leave as oracle
 repeated solves + moderate/high activity -> compile or partially compile
-repeated solves + low activity + large blocks -> screen before compiling
+repeated solves + low activity + large blocks -> screen and drop stale cuts
 ```
+
+## Quadratic Amortization
+
+Command:
+
+```bash
+uv run python benchmarks/quadratic_ellipsoid.py --suite amortization --workload-size 50 --baseline lazy --csv tmp/benchmarks/quadratic_amortization.csv
+```
+
+This is the SDP analogue of the SOCP amortization run, using the fixed-activity
+`q_amort_m12_d8` workload where compilation is favorable on solver-core time.
+
+| case | strategy | screen | total | median marginal | mean oracles | mean oracle iterations | mean cuts | final cut pool |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| q_amort_m12_d8 | compiled_cached | 50% | 0.150 | 0.0026 | 0.0 | 0.0 | 0.0 | 0 |
+| q_amort_m12_d8 | cut_scratch_lazy | 50% | 0.699 | 0.0138 | 34.0 | 682.4 | 13.0 | 0 |
+| q_amort_m12_d8 | cut_warm_lazy | 50% | 0.230 | 0.0045 | 12.4 | 191.4 | 13.0 | 13 |
+| q_amort_m12_d8 | cut_warm_drop_lazy | 50% | 0.179 | 0.0034 | 12.4 | 195.2 | 6.1 | 6 |
+
+Cached compilation wins the repeated quadratic workload by `4.67x` over
+scratch lazy cutting and `1.20x` over the drop-inactive warm-cut policy. This
+matters because the one-shot wall-time grid is below parity: amortization turns
+the core crossover into a practical wall-clock win when the SDP block size is
+still on the favorable side of the surface.
 
 ## Decision-Rule Validation
 
 Command:
 
 ```bash
-uv run python benchmarks/decision_rule.py tmp/benchmarks/ellipsoid_smoke.csv tmp/benchmarks/ellipsoid_scale_m200.csv tmp/benchmarks/ellipsoid_activity.csv tmp/benchmarks/quadratic_smoke.csv tmp/benchmarks/quadratic_scale.csv tmp/benchmarks/quadratic_activity_controlled.csv tmp/benchmarks/quadratic_grid.csv --target core --out tmp/benchmarks/decision_rule_core.csv
-uv run python benchmarks/decision_rule.py tmp/benchmarks/ellipsoid_smoke.csv tmp/benchmarks/ellipsoid_scale_m200.csv tmp/benchmarks/ellipsoid_activity.csv tmp/benchmarks/quadratic_smoke.csv tmp/benchmarks/quadratic_scale.csv tmp/benchmarks/quadratic_activity_controlled.csv tmp/benchmarks/quadratic_grid.csv --target wall --out tmp/benchmarks/decision_rule_wall.csv
+uv run python benchmarks/decision_rule.py tmp/benchmarks/ellipsoid_smoke.csv tmp/benchmarks/ellipsoid_scale_m200.csv tmp/benchmarks/ellipsoid_activity.csv tmp/benchmarks/ellipsoid_amortization.csv tmp/benchmarks/quadratic_smoke.csv tmp/benchmarks/quadratic_scale.csv tmp/benchmarks/quadratic_activity_controlled.csv tmp/benchmarks/quadratic_grid.csv tmp/benchmarks/quadratic_amortization.csv --target core --out tmp/benchmarks/decision_rule_core_apriori_loso.csv
+uv run python benchmarks/decision_rule.py tmp/benchmarks/ellipsoid_smoke.csv tmp/benchmarks/ellipsoid_scale_m200.csv tmp/benchmarks/ellipsoid_activity.csv tmp/benchmarks/ellipsoid_amortization.csv tmp/benchmarks/quadratic_smoke.csv tmp/benchmarks/quadratic_scale.csv tmp/benchmarks/quadratic_activity_controlled.csv tmp/benchmarks/quadratic_grid.csv tmp/benchmarks/quadratic_amortization.csv --target wall --out tmp/benchmarks/decision_rule_wall_apriori_loso.csv
 ```
 
-The validator fits a small ridge model on half the verified summary rows and
-predicts compile-or-oracle winners on the other half. Features are structural:
-family, `m`, `d`, active fraction, cone/block score proxies, oracle calls,
-oracle iterations, and inner tolerance. Rows that fail final robust feasibility
-are excluded by default.
+The validator now fits a scikit-learn `StandardScaler + Ridge` model under
+leave-one-suite-out validation. The default feature set is deployable before
+running a full cutting-plane baseline: certificate family, `m`, `d`, screened
+active fraction, cone/block score proxies, and expected resolves. It does not
+use oracle calls, oracle iterations, inner tolerance, or any other post-hoc
+baseline counters unless explicitly run with `--feature-set leaky`.
 
-| target | train accuracy | held-out accuracy | held-out misses |
-|---|---:|---:|---|
-| core uplift | 19/20 | 18/20 | `active_010`, `active_090` |
-| wall uplift | 20/20 | 18/20 | `large`, `q_m20_d12` |
+Amortization CSVs are synthesized into compile-vs-cut rows before validation,
+so the repeated-solve cases are part of the held-out accuracy. Rows that fail
+final robust feasibility are excluded by default.
+
+| target | held-out accuracy | lowest-accuracy held-out folds | representative misses |
+|---|---:|---|---|
+| core uplift | 42/49 (86%) | `quadratic_scale` 1/2, `quadratic_amortization` 2/3 | `q_m20_d12`, `q_grid_m20_d8`, `q_amort_m12_d8` |
+| wall uplift | 35/49 (71%) | `ellipsoid_activity` 0/6, `quadratic_activity_controlled` 1/4 | `active_050`, `q_m20_d12`, `amort_m200_d50` |
 
 This is not yet a publication-grade predictor, but it changes the cost model
-from prose into an executable artifact. The misses are also informative: they
-fall in noisy small SOCP rows or in the old confounded quadratic scale row.
+from prose into an executable artifact without feature leakage. The misses are
+also informative: the current linear model does reasonably well on core costs,
+struggles near the quadratic `d = 8` crossover edge, and is not yet an adequate
+wall-time predictor for one-shot rows where modeling overhead dominates.
 
 ## Cost-Model Implications
 
@@ -309,7 +362,7 @@ oracle_cost =
 The feasibility side condition is:
 
 ```text
-delta(epsilon) <= epsilon
+delta(epsilon) <= c * epsilon, with a conservative implementation at c = 1
 ```
 
 That condition is not cosmetic. Loose inner tolerances produce rows that are
@@ -359,8 +412,9 @@ rather than relying on a global heuristic reformulation.
   oracle could shift the crossover.
 - Controlled generators are diagnostic. They establish axes in the cost model,
   not where real portfolio, regression, or DRO workloads sit on those axes.
-- Warm-cut behavior is policy-dependent. The current warm baseline accumulates
-  cuts and can become slower; aggregation and dropping need separate study.
+- Warm-cut behavior is policy-dependent. Carrying all cuts can become slower;
+  the current drop-inactive policy is deliberately simple and needs comparison
+  against aggregation and more principled cut aging.
 
 ## Suggested Paper Section Order
 
@@ -377,12 +431,13 @@ rather than relying on a global heuristic reformulation.
 uv run python benchmarks/ellipsoid_support.py --repeat 5 --csv tmp/benchmarks/ellipsoid_smoke.csv
 uv run python benchmarks/ellipsoid_support.py --suite scale --case m200_d50 --repeat 3 --csv tmp/benchmarks/ellipsoid_scale_m200.csv
 uv run python benchmarks/ellipsoid_support.py --suite activity --baseline eager --repeat 3 --csv tmp/benchmarks/ellipsoid_activity.csv
-uv run python benchmarks/ellipsoid_support.py --case large --baseline eager --robust-tolerance-sweep --repeat 2 --csv tmp/benchmarks/ellipsoid_tolerance_law.csv --raw-csv tmp/benchmarks/ellipsoid_tolerance_law_raw.csv
+uv run python benchmarks/ellipsoid_support.py --case large --baseline eager --refined-tolerance-sweep --repeat 2 --csv tmp/benchmarks/ellipsoid_tolerance_refined.csv --raw-csv tmp/benchmarks/ellipsoid_tolerance_refined_raw.csv
 uv run python benchmarks/ellipsoid_support.py --suite amortization --workload-size 50 --baseline lazy --csv tmp/benchmarks/ellipsoid_amortization.csv
 uv run python benchmarks/quadratic_ellipsoid.py --repeat 5 --csv tmp/benchmarks/quadratic_smoke.csv
 uv run python benchmarks/quadratic_ellipsoid.py --suite scale --repeat 5 --baseline eager --csv tmp/benchmarks/quadratic_scale.csv
 uv run python benchmarks/quadratic_ellipsoid.py --suite activity --repeat 3 --baseline eager --csv tmp/benchmarks/quadratic_activity_controlled.csv --raw-csv tmp/benchmarks/quadratic_activity_controlled_raw.csv
-uv run python benchmarks/quadratic_ellipsoid.py --suite grid --repeat 2 --baseline eager --csv tmp/benchmarks/quadratic_grid.csv --raw-csv tmp/benchmarks/quadratic_grid_raw.csv
-uv run python benchmarks/decision_rule.py tmp/benchmarks/ellipsoid_smoke.csv tmp/benchmarks/ellipsoid_scale_m200.csv tmp/benchmarks/ellipsoid_activity.csv tmp/benchmarks/quadratic_smoke.csv tmp/benchmarks/quadratic_scale.csv tmp/benchmarks/quadratic_activity_controlled.csv tmp/benchmarks/quadratic_grid.csv --target core --out tmp/benchmarks/decision_rule_core.csv
-uv run python benchmarks/decision_rule.py tmp/benchmarks/ellipsoid_smoke.csv tmp/benchmarks/ellipsoid_scale_m200.csv tmp/benchmarks/ellipsoid_activity.csv tmp/benchmarks/quadratic_smoke.csv tmp/benchmarks/quadratic_scale.csv tmp/benchmarks/quadratic_activity_controlled.csv tmp/benchmarks/quadratic_grid.csv --target wall --out tmp/benchmarks/decision_rule_wall.csv
+uv run python benchmarks/quadratic_ellipsoid.py --suite grid --repeat 5 --baseline eager --csv tmp/benchmarks/quadratic_grid.csv --raw-csv tmp/benchmarks/quadratic_grid_raw.csv
+uv run python benchmarks/quadratic_ellipsoid.py --suite amortization --workload-size 50 --baseline lazy --csv tmp/benchmarks/quadratic_amortization.csv
+uv run python benchmarks/decision_rule.py tmp/benchmarks/ellipsoid_smoke.csv tmp/benchmarks/ellipsoid_scale_m200.csv tmp/benchmarks/ellipsoid_activity.csv tmp/benchmarks/ellipsoid_amortization.csv tmp/benchmarks/quadratic_smoke.csv tmp/benchmarks/quadratic_scale.csv tmp/benchmarks/quadratic_activity_controlled.csv tmp/benchmarks/quadratic_grid.csv tmp/benchmarks/quadratic_amortization.csv --target core --out tmp/benchmarks/decision_rule_core_apriori_loso.csv
+uv run python benchmarks/decision_rule.py tmp/benchmarks/ellipsoid_smoke.csv tmp/benchmarks/ellipsoid_scale_m200.csv tmp/benchmarks/ellipsoid_activity.csv tmp/benchmarks/ellipsoid_amortization.csv tmp/benchmarks/quadratic_smoke.csv tmp/benchmarks/quadratic_scale.csv tmp/benchmarks/quadratic_activity_controlled.csv tmp/benchmarks/quadratic_grid.csv tmp/benchmarks/quadratic_amortization.csv --target wall --out tmp/benchmarks/decision_rule_wall_apriori_loso.csv
 ```
