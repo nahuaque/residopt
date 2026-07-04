@@ -21,7 +21,7 @@ uv run python examples/robust_regression.py
 Run tests:
 
 ```bash
-uv run python -m unittest discover -s tests
+uv run pytest
 ```
 
 Run the ellipsoid support benchmark:
@@ -71,6 +71,19 @@ final robust feasibility check for that case and baseline. Rows with status
 the oracle loop reported convergence at its inner tolerance but failed the final
 pessimization pass at the requested robust tolerance.
 
+To sweep requested robust tolerances and verify the empirical coupling
+`inner <= outer`:
+
+```bash
+uv run python benchmarks/ellipsoid_support.py --case large --baseline eager --robust-tolerance-sweep --repeat 2 --csv tmp/benchmarks/ellipsoid_tolerance_law.csv
+```
+
+To test repeated-solve amortization for exact SOCP atoms:
+
+```bash
+uv run python benchmarks/ellipsoid_support.py --suite amortization --workload-size 50 --baseline lazy --csv tmp/benchmarks/ellipsoid_amortization.csv
+```
+
 Run the quadratic S-lemma SDP benchmark:
 
 ```bash
@@ -81,6 +94,21 @@ This compares exact SDP compilation for quadratic ellipsoidal payloads against a
 cutting-plane baseline with a numerical trust-region pessimizer. The `oracle_it`
 column reports trust-region secular iterations, so this suite is the first place
 where inner-oracle work is not just a closed-form norm evaluation.
+
+To generate the fixed-activity quadratic `m x d` crossover grid:
+
+```bash
+uv run python benchmarks/quadratic_ellipsoid.py --suite grid --repeat 2 --baseline eager --csv tmp/benchmarks/quadratic_grid.csv
+```
+
+To validate the empirical decision rule on generated summary CSVs:
+
+```bash
+uv run python benchmarks/decision_rule.py tmp/benchmarks/ellipsoid_smoke.csv tmp/benchmarks/ellipsoid_scale_m200.csv tmp/benchmarks/ellipsoid_activity.csv tmp/benchmarks/quadratic_smoke.csv tmp/benchmarks/quadratic_scale.csv tmp/benchmarks/quadratic_activity_controlled.csv tmp/benchmarks/quadratic_grid.csv --target core --out tmp/benchmarks/decision_rule_core.csv
+```
+
+See `docs/BenchmarkAnalysis.md` for the current benchmark interpretation and
+reproduction commands.
 
 The prototype is intentionally small. It exposes the core research loop from
 `docs/ResidualCompilation.pdf`: match robust atoms, emit deterministic conic

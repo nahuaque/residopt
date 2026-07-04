@@ -1,0 +1,1197 @@
+\documentclass[11pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath, amsfonts, amssymb, amsthm}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{mathtools}
+\usepackage{geometry}
+\geometry{margin=1in}
+\usepackage{enumitem}
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage[hidelinks]{hyperref}
+\usepackage{orcidlink}
+\usepackage{cleveref}
+\usepackage[final]{microtype}
+\usepackage{csquotes}
+
+\setlength{\emergencystretch}{3em}
+\numberwithin{equation}{section}
+\allowdisplaybreaks
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+
+\newtheoremstyle{upright}
+  {3pt}{3pt}
+  {\normalfont}
+  {}
+  {\bfseries}
+  {.}
+  {.5em}
+  {}
+
+\theoremstyle{upright}
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}{Lemma}
+\newtheorem{proposition}{Proposition}
+\newtheorem{corollary}{Corollary}
+\newtheorem{definition}{Definition}
+\newtheorem{remark}{Remark}
+\newtheorem{example}{Example}
+
+\newcommand{\V}{\mathcal V}
+\newcommand{\R}{\mathbb R}
+\newcommand{\Rbar}{\overline{\mathbb R}}
+\newcommand{\Rmin}{\overline{\mathbb R}_{\min}}
+\newcommand{\Lan}{\operatorname{Lan}}
+\newcommand{\Ran}{\operatorname{Ran}}
+\newcommand{\profto}{\rightsquigarrow}
+\newcommand{\resid}{\multimap}
+\newcommand{\wact}{\odot}
+\newcommand{\dotminus}{\mathbin{\dot{-}}}
+\newcommand{\BC}{Beck--Chevalley}
+\DeclareMathOperator{\Lip}{Lip}
+\DeclareMathOperator{\diag}{diag}
+\DeclareMathOperator{\epi}{epi}
+
+\title{Residual Compilation for Robust Optimization via Enriched Kan Extensions and Residuation}
+\author{Lorand Bruhacs\,\orcidlink{0009-0004-6751-0715}}
+\date{\normalsize Preprint, \today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Robust and adversarial optimization problems often present as nested
+existential--universal programs: choose a decision, then certify it against all
+perturbations in an uncertainty class. This paper isolates a compact residual
+compilation principle behind many tractable reformulations. In an enriched
+closed calculus of weights, the composite $\Ran_Q\Lan_PF$ has a canonical
+residual envelope $\Lan_{Q\resid P}F$; in the completed min-plus base this is
+the weak minimax inequality
+\[
+\sup_b\inf_a \Phi(a,b)\le \inf_a\sup_b \Phi(a,b).
+\]
+Beck--Chevalley/Sion exactness is precisely the condition under which the
+envelope is the original robust value. The payoff is computational: for
+structured enrichments the residual is often closed-form or low-dimensional.
+We make this into a compiler statement: each robust atom receives an exact,
+upper-envelope, or relaxation certificate, and exact certificates preserve the
+robust feasible set and value. The practical thesis is deliberately narrower
+than a generic speedup claim. Residual compilation is useful when a
+certificate-aware compiler can decide which atoms to rewrite, which atoms to
+leave to pessimizing oracles, and how to combine the two. We therefore work out
+compiler targets for Kantorovich--Rubinstein Wasserstein duals, divergence
+duals, ellipsoidal support functions leading to SOCPs, and quadratic uncertain
+payloads leading to S-lemma SDPs; then we formulate the research path as
+cost-modeled partial compilation.
+\end{abstract}
+
+\tableofcontents
+
+\section{Introduction}
+\label{sec:intro}
+
+Many robust optimization problems have the form
+\[
+\min_{a\in A}\ \sup_{b\in B_x}\ \Phi_x(a,b),
+\]
+or, in feasibility form,
+\[
+\exists a\ \forall b\in B_x:\quad \Phi_x(a,b)\le 0.
+\]
+The practical question is not only whether the problem is convex, but whether
+the universal scope can be compiled away. Classical robust optimization answers
+this question in many special cases: Wasserstein ambiguity balls have dual
+penalties, ellipsoidal uncertainty has support functions, and single quadratic
+uncertainty constraints have S-lemma certificates. These facts are usually
+proved separately.
+
+The point of this paper is that the successful cases share one algebraic
+pattern. A left Kan extension acts as an existential weighted aggregation; a
+right Kan extension acts as a universal weighted aggregation. In any closed
+enriched setting there is a canonical comparison
+\[
+\Lan_{Q\resid P}F\longrightarrow \Ran_Q(\Lan_PF),
+\]
+where $Q\resid P$ is a residual weight. In the completed min-plus base
+$\Rmin=(\Rbar,\ge,+,0)$, this comparison is exactly weak minimax. Exactness of
+the comparison is a Beck--Chevalley condition; in ordinary convex analysis it is
+verified by Sion-type hypotheses. Once exactness is known, the nested robust
+problem is replaced by a single residual envelope.
+
+\paragraph{Novelty claim.}
+This paper does not claim that the Wasserstein, ellipsoidal, divergence, or
+S-lemma counterparts below are new duality theorems. They are classical robust
+counterparts. The contribution is the compiler calculus around them: an
+enriched residual comparison that explains the shape of robust counterpart
+templates, a certificate discipline that records whether a rewrite is exact or
+only conservative, and a compositional law for residual weights that tells how
+templates behave under nested uncertainty scopes.
+
+\paragraph{Contributions.}
+The paper keeps only the part of the broader enriched/Kan calculus with the
+clearest optimization payoff.
+\begin{enumerate}[leftmargin=*, itemsep=0.35ex]
+\item We state the residual alternation comparison as \Cref{thm:residual-comparison}
+and spell out its completed min-plus interpretation.
+\item We prove a residual-composition law, \Cref{prop:residual-composition},
+which gives certificate propagation for sequentially composed uncertainty
+scopes.
+\item We give a local \BC{} exactness definition and a concrete finite-valued
+Sion criterion.
+\item We formulate residual certificates and a soundness theorem for compiler
+outputs, distinguishing exact rewrites from upper envelopes and relaxations.
+\item We derive residual compiler rules for Wasserstein--1 duals, ellipsoidal
+linear objectives and constraints, and quadratic payloads over ellipsoids.
+\item We formulate the practical research program as cost-modeled partial
+compilation: compile cheap exact atoms, leave expensive or ill-structured atoms
+to oracle/cutting-plane methods, and choose by an explicit cost model.
+\end{enumerate}
+
+\paragraph{Scope.}
+Residual compilation does not make hard problems easy in general. It moves the
+difficulty into (i) computing the residual weight and (ii) verifying exactness.
+The useful cases are exactly those where geometry supplies a tractable residual:
+support/gauge functions, Kantorovich duals, divergence conjugates, or conic
+certificates.
+
+\section{Related Work and Positioning}
+\label{sec:related-work}
+
+Classical robust optimization already studies the passage from uncertain
+constraints to deterministic robust counterparts; see
+\citet{BenTalElGhaouiNemirovski2009} and the budget-uncertainty model of
+\citet{BertsimasSim2004}. Modeling systems such as ROME, RSOME, ROmodel,
+ROC++, and JuMP/JuMPeR-style robust modeling tools implement versions of the practical
+pipeline ``recognize an uncertainty set, derive a tractable counterpart, send a
+finite model to a solver''~\citep{GohSim2011,ChenSimXiong2020,WiebeMisener2021,VayanosJinElissaios2020,DunningHuchetteLubin2017}.
+The certificate calculus in \Cref{sec:certificates} should be read as a formal
+typing discipline for this kind of template library: each emitted counterpart
+is tagged as exact, conservative, or relaxed.
+
+Disciplined saddle programming (DSP) and the conic-representable saddle
+programming calculus of \citet{JuditskyNemirovski2021} are especially close to
+the present agenda. DSP extends disciplined convex programming to
+convex--concave saddle problems and automates conic dualization
+\citep{SchieleLuxenbergBoyd2023}; related CVXPY work automates robust empirical
+risk minimization through support functions and dualization
+\citep{DiamondBoyd2016,LuxenbergMalikLiSinghBoyd2023}. The intended
+differentiators here are not a new exact dualization grammar, but (i) explicit
+exact/upper-envelope/relaxation certificates and (ii) cost-based decisions about
+whether to compile an atom or leave it to an oracle.
+
+Oracle-based robust optimization is the natural counterpart when exact
+compilation is absent or too expensive. Cutting-set methods with pessimizing
+oracles~\citep{MutapcicBoyd2009} and online-learning approaches to robust
+optimization~\citep{BenTalHazanKorenMannor2014} motivate the hybrid strategy in
+\Cref{sec:research-program}: compile the cheap certified residuals and expose
+only the remaining atoms to oracle calls.
+
+On the enriched-categorical side, the completed min-plus base is rooted in
+Lawvere's metric enrichment~\citep{Lawvere1973}. The use of
+$\overline{\mathbb R}$-enriched profunctors and nuclei in convex duality is
+closely related to Willerton's categorical account of the Legendre--Fenchel
+transform~\citep{Willerton2015}. Categorical treatments of Kantorovich and
+Wasserstein structure, such as \citet{FritzPerrone2017,FritzPerrone2018},
+explain why transport duals naturally fit into enriched and monadic language.
+This paper is narrower: it uses the enriched calculus to organize robust
+counterpart compilation and its exactness certificates.
+
+\section{Closed Weights and Residual Compilation}
+\label{sec:closed-weights}
+
+Let $\V$ be a complete, cocomplete, symmetric monoidal closed category with
+tensor $\otimes$ and internal hom $[-,-]$. For small $\V$-categories $A,B,X$, a
+weight or profunctor $P:A\profto B$ acts on a payload $F:A\to\V$ by the weighted
+colimit
+\[
+(\Lan_PF)(b)=(P\wact F)(b):=\int^{a\in A}P(a,b)\otimes F(a).
+\]
+A weight $Q:B\profto X$ acts universally by the weighted limit
+\[
+(\Ran_QG)(x):=\int_{b\in B}[Q(b,x),G(b)].
+\]
+
+\begin{definition}[Completed min-plus base]
+The optimization base used for scalar costs is
+\[
+\Rmin:=(\Rbar,\ge,+,0),
+\qquad \Rbar=[-\infty,+\infty],
+\]
+with categorical order opposite to the usual numerical order. Thus a morphism
+$u\to v$ means $u\ge_{\R}v$. The internal hom is residuation
+\[
+[q,p]=p\dotminus q:=\inf\{r\in\Rbar:q+r\ge_{\R}p\},
+\]
+where the infimum is in the usual numerical order. It is ordinary subtraction
+$p-q$ on finite values. At the endpoints we use the residuated conventions
+\[
+p\dotminus(+\infty)=-\infty,\qquad
+(+\infty)\dotminus q=+\infty\ (q<+\infty),\qquad
+p\dotminus(-\infty)=+\infty\ (p>-\infty),
+\]
+and $(-\infty)\dotminus q=-\infty$. Thus the ambiguous expression
+$+\infty-(+\infty)$ is not ordinary arithmetic; as a residuum it is
+$-\infty$. These conventions are what make $+\infty$-valued indicators behave
+correctly: points outside an uncertainty set contribute $-\infty$ to a
+supremum.
+\end{definition}
+
+In $\Rmin$, the two Kan actions become the familiar formulas
+\[
+\Lan_PF(b)=\inf_a\{P(a,b)+F(a)\},
+\qquad
+\Ran_QG(x)=\sup_b\{G(b)\dotminus Q(b,x)\},
+\]
+with numerical inequalities written in the usual order.
+
+\begin{definition}[Right residual weight]
+For $P:A\profto B$ and $Q:B\profto X$, define
+\[
+(Q\resid P):A\profto X
+\]
+pointwise by
+\[
+(Q\resid P)(a,x):=\int_{b\in B}[Q(b,x),P(a,b)].
+\]
+In $\Rmin$ this is
+\[
+(Q\resid P)(a,x)=\sup_b\{P(a,b)\dotminus Q(b,x)\},
+\]
+with subtraction understood as residuation in extended-real cases.
+\end{definition}
+
+\begin{theorem}[Residual alternation comparison]
+\label{thm:residual-comparison}
+For every $F:A\to\V$ there is a canonical natural comparison
+\[
+\boxed{\quad
+\chi_F:\Lan_{Q\resid P}F\longrightarrow \Ran_Q(\Lan_PF).
+\quad}
+\]
+Pointwise, this is the map
+\[
+\int^a\left(\int_b[Q(b,x),P(a,b)]\right)\otimes F(a)
+\longrightarrow
+\int_b\left[Q(b,x),\int^aP(a,b)\otimes F(a)\right].
+\]
+In $\Rmin$, if
+\[
+\Phi_x(a,b):=P(a,b)-Q(b,x)+F(a),
+\]
+then $\chi_{F,x}$ is the usual weak minimax inequality
+\[
+\sup_b\inf_a\Phi_x(a,b)\le \inf_a\sup_b\Phi_x(a,b).
+\]
+\end{theorem}
+
+\begin{proof}
+Fix $x$. The end projection gives, for each $a,b$,
+\[
+\left(\int_{b'}[Q(b',x),P(a,b')]\right)\otimes F(a)
+\to [Q(b,x),P(a,b)]\otimes F(a).
+\]
+Closedness supplies the strength
+\[
+[Q(b,x),P(a,b)]\otimes F(a)
+\to [Q(b,x),P(a,b)\otimes F(a)],
+\]
+and the coend injection gives
+\[
+[Q(b,x),P(a,b)\otimes F(a)]
+\to
+\left[Q(b,x),\int^aP(a,b)\otimes F(a)\right].
+\]
+These maps are dinatural in $a$ and natural in $b$, hence induce the displayed
+coend-to-end comparison: for a morphism $u:a\to a'$ in $A$, the two induced
+maps agree after precomposition with the coend identifications, because both
+are obtained by applying the functoriality of $P(-,b)$, the dinaturality of the
+coend injection, and the naturality of the closed strength. Naturality in $b$
+is inherited from the end projections. In $\Rmin$, coends are infima, ends are
+suprema, and the categorical arrow points in the reverse numerical order,
+yielding the displayed weak minimax inequality.
+\end{proof}
+
+\begin{proposition}[Compositional residuals]
+\label{prop:residual-composition}
+Let $P:A\profto B$, $Q:B\profto C$, and $S:C\profto X$ be weights. Define their
+profunctor composite by
+\[
+(Q;S)(b,x):=\int^{c\in C}Q(b,c)\otimes S(c,x).
+\]
+Then there is a canonical natural isomorphism
+\[
+S\resid(Q\resid P)\cong (Q;S)\resid P.
+\]
+In $\Rmin$ this says
+\[
+\sup_c\left\{\sup_b(P(a,b)\dotminus Q(b,c))\dotminus S(c,x)\right\}
+=
+\sup_{b,c}\{P(a,b)\dotminus(Q(b,c)+S(c,x))\}.
+\]
+\end{proposition}
+
+\begin{proof}
+Pointwise, using that internal homs preserve limits in the second variable,
+closedness, and Fubini for ends,
+\[
+\begin{aligned}
+(S\resid(Q\resid P))(a,x)
+&=
+\int_c\left[S(c,x),\int_b[Q(b,c),P(a,b)]\right]\\
+&\cong
+\int_c\int_b[S(c,x),[Q(b,c),P(a,b)]]\\
+&\cong
+\int_b\int_c[Q(b,c)\otimes S(c,x),P(a,b)].
+\end{aligned}
+\]
+Since $[-,P(a,b)]$ sends the coend defining $(Q;S)(b,x)$ to the corresponding
+end, the last display is
+\[
+\int_b[(Q;S)(b,x),P(a,b)]=((Q;S)\resid P)(a,x).
+\]
+\end{proof}
+
+\begin{remark}[Scope of composition]
+\Cref{prop:residual-composition} concerns sequentially composed uncertainty
+weights with no intervening decision variable. In robust optimization terms, it
+organizes support-function and set-operation calculus, and it propagates
+certificate labels through such compositions. It does not collapse adjustable
+or multi-stage robust programs with a decision between adversarial scopes; those
+min--max--min structures require separate approximation or policy classes.
+\end{remark}
+
+\begin{remark}[What is compiled]
+The residual side is the compiled envelope
+\[
+\Lan_{Q\resid P}F(x)=\inf_a\left\{F(a)+\sup_b(P(a,b)\dotminus Q(b,x))\right\}
+\]
+in finite-valued min-plus notation. The universal variable has not disappeared
+by magic; it has been isolated into the residual weight $Q\resid P$. Tractability
+comes from geometries where this residual is closed-form or conic-representable.
+\end{remark}
+
+\section{Exactness: Beck--Chevalley and Sion}
+\label{sec:exactness}
+
+\begin{definition}[Residual \BC{} exactness]
+The data $(P,Q,F)$ are \emph{residuation--BC exact at $x$} if
+\[
+\chi_{F,x}:\Lan_{Q\resid P}F(x)\to \Ran_Q(\Lan_PF)(x)
+\]
+is an isomorphism. They are exact for a class of instances if this holds
+naturally in $x$ and in the relevant payloads and weights.
+\end{definition}
+
+This is a local, value-level formulation of the Beck--Chevalley condition. In
+an equipment or proarrow formalism, $\chi_F$ is the mate of the corresponding
+change-of-base square. For optimization, the most useful verification is often
+analytic: convexity, concavity, semicontinuity, and compactness.
+
+\begin{theorem}[Finite-valued min-plus BC/Sion criterion]
+\label{thm:sion}
+Let $\V=\Rmin$. Let $A$ and $B$ be nonempty compact convex subsets of locally
+convex topological vector spaces. Suppose
+\[
+P:A\times B\to\R,\qquad Q:B\times X\to\R,\qquad F:A\to\R
+\]
+are finite-valued, and define
+\[
+\Phi_x(a,b):=P(a,b)-Q(b,x)+F(a).
+\]
+Assume, in compiler-facing form, that for each $x$ the function
+$F(\cdot)+P(\cdot,b)$ is convex and lower semicontinuous for every $b$;
+$P(a,\cdot)$ is concave and upper semicontinuous for every $a$; and
+$Q(\cdot,x)$ is convex and lower semicontinuous.
+Then $\chi_{F,x}$ is invertible and
+\[
+\Ran_Q(\Lan_PF)(x)=\Lan_{Q\resid P}F(x).
+\]
+Equivalently,
+\[
+\sup_{b\in B}\inf_{a\in A}\Phi_x(a,b)
+=
+\inf_{a\in A}\sup_{b\in B}\Phi_x(a,b).
+\]
+\end{theorem}
+
+\begin{proof}
+The stated separate hypotheses imply that $\Phi_x(\cdot,b)$ is convex and
+lower semicontinuous for every $b$, and that $\Phi_x(a,\cdot)$ is concave and
+upper semicontinuous for every $a$. The scalar equality is therefore Sion's
+minimax theorem~\citep{Sion1958}. By \Cref{thm:residual-comparison}, the
+categorical comparison is exactly the weak inequality between these two values.
+Since $\Rmin$ is posetal, equality of the two scalar values is precisely
+invertibility of the comparison.
+\end{proof}
+
+\begin{remark}[Indicators and extended values]
+\Cref{thm:sion} is intentionally finite-valued. In robust feasibility compilers
+we use extended-real indicators in $\Rmin$ to encode constraints. Exact exchange
+for such models requires the corresponding closed-domain or normal-integrand
+hypotheses. In the conic examples below, the support-function or S-lemma
+residual is computed directly, after which the compiled problem is an ordinary
+SOCP or SDP.
+\end{remark}
+
+\section{Compiler Certificates and Residual Templates}
+\label{sec:certificates}
+
+The algebraic comparison in \Cref{thm:residual-comparison} is useful for
+implementation only if the compiler records what kind of rewrite it has
+performed. The following certificate language separates three cases that are
+often conflated in robust optimization derivations.
+
+\begin{definition}[Residual certificate for a robust atom]
+\label{def:certificate}
+Consider a robust atom
+\[
+\sup_{b\in U_i(x)}\phi_i(x,b)\le0
+\]
+and write
+\[
+R_i(x):=\sup_{b\in U_i(x)}\phi_i(x,b).
+\]
+A \emph{residual certificate} is a model residual $\widehat R_i$ together with
+a conic or finite-dimensional epigraph description
+\[
+\widehat R_i(x)\le t
+\quad\Longleftrightarrow\quad
+\exists z_i:\ K_i(x,z_i,t)
+\]
+and a label:
+\begin{enumerate}[leftmargin=*, itemsep=0.25ex]
+\item \emph{exact}, if $\widehat R_i(x)=R_i(x)$ on the declared domain;
+\item \emph{upper envelope}, if $R_i(x)\le\widehat R_i(x)$ on the declared
+domain;
+\item \emph{relaxation}, if $\widehat R_i$ is exact or upper for a declared
+relaxed uncertainty set or relaxed payload.
+\end{enumerate}
+The certificate is \emph{conic} if $K_i(x,z_i,t)$ is representable by linear,
+second-order cone, exponential cone, or semidefinite constraints.
+\end{definition}
+
+\begin{theorem}[Compiler soundness for residual certificates]
+\label{thm:compiler-soundness}
+Consider the robust program
+\[
+\begin{array}{ll}
+\text{minimize}_{x\in X} & f_0(x)\\[0.25ex]
+\text{subject to} & R_i(x)\le0,\qquad i=1,\dots,m,
+\end{array}
+\qquad
+R_i(x)=\sup_{b\in U_i(x)}\phi_i(x,b).
+\]
+Suppose each atom has an epigraph residual certificate
+\[
+\widehat R_i(x)\le t
+\quad\Longleftrightarrow\quad
+\exists z_i:\ K_i(x,z_i,t)
+\]
+with $R_i(x)\le\widehat R_i(x)$ on $X$. Then the compiled program
+\[
+\begin{array}{ll}
+\text{minimize}_{x,z_1,\dots,z_m} & f_0(x)\\[0.25ex]
+\text{subject to} & K_i(x,z_i,0),\qquad i=1,\dots,m
+\end{array}
+\]
+is conservative: every compiled-feasible $x$ is robust feasible. If every
+certificate is exact and the objective epigraph is also represented exactly,
+then the compiled program and the robust program have the same feasible
+projection onto $x$ and the same optimal value.
+\end{theorem}
+
+\begin{proof}
+If $K_i(x,z_i,0)$ holds, the epigraph description gives
+$\widehat R_i(x)\le0$. Since $R_i(x)\le\widehat R_i(x)$, the original robust
+constraint $R_i(x)\le0$ holds. This proves conservativeness. If all
+certificates are exact, then $R_i(x)\le0$ iff $\widehat R_i(x)\le0$, which by
+the epigraph certificate holds iff there exists $z_i$ with $K_i(x,z_i,0)$.
+Thus the projection of the compiled feasible set is exactly the robust feasible
+set. Exact objective epigraph representation then preserves the optimal value.
+\end{proof}
+
+\begin{proposition}[Certificate label propagation]
+\label{prop:certificate-propagation}
+Suppose two residual rewrites are composed in the sense of
+\Cref{prop:residual-composition}. If both component certificates are exact, the
+composite certificate is exact. If at least one component is an upper envelope
+and none is unsound, the composite certificate is an upper envelope. If a
+component is a relaxation, the composite certificate is a relaxation relative to
+the declared relaxed uncertainty set or payload.
+\end{proposition}
+
+\begin{proof}
+Exactness is equality of the represented residual values, so equality is
+preserved by substitution into the composed residual. Upper envelopes are
+one-sided inequalities $R\le\widehat R$; monotonicity of the residual and the
+min-plus supremum preserve this inequality through the composed expression.
+Relaxation labels carry the declared modified model, so the composite remains a
+certificate for that declared relaxation.
+\end{proof}
+
+The compiler therefore needs a library of residual templates. The table below
+records the templates used in this paper and several common adjacent cases. The
+third column is the exactness obligation; when it fails, the row should be
+emitted as an upper envelope or relaxation, not as an exact rewrite.
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{@{}L{0.20\linewidth}L{0.35\linewidth}L{0.28\linewidth}L{0.10\linewidth}@{}}
+\toprule
+Robust atom & Residual template & Exactness obligation & Output \\
+\midrule
+$\sup_{b\in U}\langle s,b\rangle$ &
+$\sigma_U(s)$, the support function of $U$ &
+Closed convex support calculation; conic lift of $U$ gives conic dual &
+Conic \\
+\addlinespace
+$\sup_{\|Cb\|_2\le\rho}\langle s,b\rangle$ &
+$\rho\|C^{-T}s\|_2$ &
+$C$ nonsingular; ellipsoid nonempty &
+SOCP \\
+\addlinespace
+$\sup_{Db\le e}\langle s,b\rangle$ &
+$\inf_{\lambda\ge0}\{e^\top\lambda:D^\top\lambda=s\}$ &
+Linear-programming strong duality; finite support value &
+LP \\
+\addlinespace
+Budget set $0\le u\le1$, $\mathbf1^\top u\le\Gamma$ &
+$\inf_{\beta,p}\{\Gamma\beta+\mathbf1^\top p:\beta+p_j\ge s_j,\ \beta,p\ge0\}$ &
+LP strong duality for the Bertsimas--Sim set~\citep{BertsimasSim2004} &
+LP \\
+\addlinespace
+$\sup_{\mu:W_1(\mu,\widehat\mu)\le\rho}
+\mathbb E_{\mu}[h]$ &
+$\inf_{\lambda\ge0}\{\lambda\rho+
+\mathbb E_{\widehat\mu}[\sup_{\xi}(h-\lambda d)]\}$ &
+Kantorovich duality; compactness or standard lower semicontinuity/integrability &
+Convex dual \\
+\addlinespace
+$\sup_{D_f(\mu\|\widehat\mu)\le\rho}
+\mathbb E_{\mu}[h]$ &
+$\inf_{\eta\ge0,\lambda}\{\eta\rho+\lambda+
+\eta\,\mathbb E_{\widehat\mu}f^*((h-\lambda)/\eta)\}$ &
+Fenchel dual closedness and perspective convention &
+Convex dual \\
+\addlinespace
+Quadratic supremum over $\|Cb\|_2\le\rho$ &
+S-lemma LMI in \Cref{prop:s-lemma} &
+Single quadratic constraint with Slater &
+SDP \\
+\bottomrule
+\end{tabular}
+\caption{Residual templates as compiler rules. Exact rows may be used as
+equivalence-preserving rewrites; upper-envelope rows remain sound by
+\Cref{thm:compiler-soundness}.}
+\label{tab:residual-templates}
+\end{table}
+
+Typical failure modes should also be part of the emitted certificate. Multiple
+quadratic uncertainty constraints can create an S-procedure gap; nonclosed
+conic support representations can have duality gaps; Wasserstein models outside
+the usual growth and semicontinuity hypotheses may have infinite value or fail
+to attain a worst-case measure; and Lipschitz envelopes are exact only when the
+dual slope and transport geometry are sharp for the payload. These are not
+minor implementation details: they determine whether \Cref{thm:compiler-soundness}
+certifies equivalence or only conservativeness.
+
+\section{Wasserstein and Divergence Residuals}
+\label{sec:transport-divergence}
+
+\subsection{Wasserstein--1}
+
+Let $(\Xi,d)$ be compact metric and let $\widehat\mu$ be a Radon
+probability measure. For $\rho\ge0$, define the ambiguity ball
+\[
+\mathcal U_\rho:=\{\mu:W_1(\mu,\widehat\mu)\le\rho\}.
+\]
+
+\begin{proposition}[Kantorovich residual for $W_1$]
+\label{prop:w1-dual}
+Let $h:\Xi\to\R$ be continuous. Then
+\[
+\sup_{\mu\in\mathcal U_\rho}\mathbb E_{\mu}[h(\xi)]
+=
+\inf_{\lambda\ge0}
+\left\{
+\lambda\rho+
+\mathbb E_{\widehat\mu}\left[
+\sup_{\xi\in\Xi}\{h(\xi)-\lambda d(\xi,\widehat\xi)\}
+\right]
+\right\},
+\]
+where $\widehat\xi\sim\widehat\mu$. If $h$ is $L$-Lipschitz, then
+\[
+\sup_{\mu\in\mathcal U_\rho}\mathbb E_{\mu}[h]
+\le
+\mathbb E_{\widehat\mu}[h]+\rho L.
+\]
+The Lipschitz expression is an upper envelope; it is exact only when the dual
+attains the corresponding sharpness conditions.
+\end{proposition}
+
+\begin{proof}
+The equality is the standard Kantorovich dual for Wasserstein DRO on compact
+metric spaces; see, for example, \citet{Villani2009} and robust reformulations
+in \citet{EsfahaniKuhn2018,ShafieeAbadeh2015,GaoKleywegt2016,BlanchetMurthy2019}.
+If $h$ is $L$-Lipschitz, then
+$h(\xi)-Ld(\xi,\widehat\xi)\le h(\widehat\xi)$ for every $\xi,\widehat\xi$.
+Choosing $\lambda=L$ in the dual gives the upper bound.
+\end{proof}
+
+For a parametric payload $h_a$, the residual compiler replaces
+\[
+\sup_{\mu\in\mathcal U_\rho}\mathbb E_{\mu}[h_a]
+\]
+by the one-dimensional convex dual in $\lambda$ above, or by the certified
+upper envelope
+\[
+\mathbb E_{\widehat\mu}[h_a]+\rho\,\Lip(h_a)
+\]
+when a Lipschitz certificate is the desired tractable approximation. The upper
+envelope is often exact in unbounded or directionally sharp models, for example
+when the optimal transport can move mass along directions attaining the
+Lipschitz slope; precise existence and dual-attainment conditions are treated
+in \citet{GaoKleywegt2016,BlanchetMurthy2019}. On a compact space the compiler
+should still record this as an upper envelope unless those sharpness conditions
+are verified.
+
+\subsection{\texorpdfstring{$f$}{f}-divergence balls}
+
+Let $f:[0,\infty)\to\R\cup\{+\infty\}$ be convex, lower semicontinuous, with
+$f(1)=0$, and let
+\[
+D_f(\mu\|\widehat\mu)
+=
+\mathbb E_{\widehat\mu}\left[
+f\left(\frac{d\mu}{d\widehat\mu}\right)
+\right]
+\]
+when $\mu\ll\widehat\mu$. Write $f^*$ for the convex conjugate.
+
+\begin{proposition}[Divergence residual dual]
+\label{prop:f-divergence}
+Under the standard integrability and closedness hypotheses for $f$-divergence
+DRO, the residual of a measurable payoff $h$ over
+\[
+\mathcal U_\rho^f:=\{\mu:D_f(\mu\|\widehat\mu)\le\rho\}
+\]
+has the dual representation
+\[
+\sup_{\mu\in\mathcal U_\rho^f}\mathbb E_{\mu}[h]
+=
+\inf_{\eta\ge0,\ \lambda\in\R}
+\left\{
+\eta\rho+\lambda+
+\eta\,\mathbb E_{\widehat\mu}
+\left[
+f^*\left(\frac{h-\lambda}{\eta}\right)
+\right]
+\right\},
+\]
+where the last term is the closed perspective of $f^*$:
+\[
+\eta f^*((h-\lambda)/\eta)
+:=\operatorname{cl\,persp}_{f^*}(\eta,h-\lambda).
+\]
+At $\eta=0$ this is interpreted by the recession function
+$(f^*)^\infty(h-\lambda)$.
+\end{proposition}
+
+\begin{proof}
+This is the Fenchel dual of the moment problem with density
+$d\mu/d\widehat\mu$, normalization constraint, and divergence
+budget; see \citet{Csiszar1967,NamkoongDuchi2016}. The scalar variables
+$\eta$ and $\lambda$ are the Lagrange multipliers for the divergence budget and
+probability normalization.
+\end{proof}
+
+\section{Ellipsoidal Residuals and SOCP Compilation}
+\label{sec:ellipsoid}
+
+Let
+\[
+\mathcal E(C,\rho):=\{b\in\R^m:\|Cb\|_2\le\rho\},
+\qquad C\in\R^{m\times m}\ \text{nonsingular},\quad \rho>0.
+\]
+For a closed set $C_0$, write
+\[
+\iota_{C_0}(z)=
+\begin{cases}
+0,&z\in C_0,\\
++\infty,&z\notin C_0.
+\end{cases}
+\]
+
+\begin{lemma}[Support function of an ellipsoid]
+\label{lem:ellipsoid-support}
+For every $s\in\R^m$,
+\[
+\sup_{b\in\mathcal E(C,\rho)}\langle s,b\rangle
+=
+\rho\|C^{-T}s\|_2.
+\]
+\end{lemma}
+
+\begin{proof}
+Set $u=Cb$. Then
+\[
+\sup_{\|u\|_2\le\rho}\langle C^{-T}s,u\rangle
+=\rho\|C^{-T}s\|_2
+\]
+by Cauchy--Schwarz.
+\end{proof}
+
+\subsection{Objective residual}
+
+Let
+\[
+Q(b)=\iota_{\mathcal E(C,\rho)}(b),
+\qquad
+P(a,b)=r(a)+\langle s(a),b\rangle .
+\]
+Then in $\Rmin$
+\[
+(Q\resid P)(a)
+=
+\sup_{b\in\mathcal E(C,\rho)}
+\{r(a)+\langle s(a),b\rangle\}
+=
+r(a)+\rho\|C^{-T}s(a)\|_2.
+\]
+Thus the residual envelope is
+\[
+\inf_a\left\{
+F(a)+r(a)+\rho\|C^{-T}s(a)\|_2
+\right\}.
+\]
+If $s(a)$ is affine and $F,r$ have conic epigraphs, this is SOCP-representable:
+introduce $u,t$ and impose
+\[
+\|C^{-T}s(a)\|_2\le u,\qquad \rho u\le t,\qquad u\ge0.
+\]
+
+\subsection{Robust linear constraints}
+
+Consider the robust implication
+\[
+\forall b\in\mathcal E(C,\rho):\quad \langle s(a),b\rangle\le\gamma(a).
+\]
+It is equivalently encoded by the extended-real payload
+\[
+P(a,b)=\iota_{\{z:z\le\gamma(a)\}}(\langle s(a),b\rangle),
+\qquad
+Q(b)=\iota_{\mathcal E(C,\rho)}(b).
+\]
+By \Cref{lem:ellipsoid-support}, the compiled constraint is
+\[
+\boxed{\quad
+\rho\|C^{-T}s(a)\|_2\le\gamma(a).
+\quad}
+\]
+If $s$ and $\gamma$ are affine, this is a second-order cone constraint.
+
+\begin{example}[Robust conic regression]
+\label{ex:robust-conic-regression}
+Consider
+\[
+\min_{x\in\R^p}\ \|Ax-y\|_2+\eta\|x\|_2
+\]
+subject to
+\[
+\langle S_i x+s_i^0,b_i\rangle\le g_i^\top x+h_i
+\quad
+\forall b_i\in\mathcal E(C_i,\rho_i),\quad
+C_i\ \text{nonsingular},\quad i=1,\dots,m.
+\]
+The quantifier skeleton is
+\[
+\exists x\ \bigwedge_i\ \forall b_i\in\mathcal E(C_i,\rho_i):
+\langle S_i x+s_i^0,b_i\rangle\le g_i^\top x+h_i .
+\]
+Residual compilation gives the SOCP
+\[
+\begin{array}{ll}
+\text{minimize}_{x,\tau,r} & \tau+\eta r\\[0.25ex]
+\text{subject to} & \|Ax-y\|_2\le \tau,\\
+& \|x\|_2\le r,\\
+& \rho_i\|C_i^{-T}(S_i x+s_i^0)\|_2\le g_i^\top x+h_i,
+  \quad i=1,\dots,m.
+\end{array}
+\]
+The adversarial variables $b_i$ no longer appear in the solver-facing problem.
+\end{example}
+
+\subsection{Solver-facing compiler trace}
+\label{subsec:compiler-trace}
+
+\Cref{ex:robust-conic-regression} can be read as an implementation trace. The
+input abstract syntax tree contains $m$ robust atoms
+\[
+\mathsf{Atom}_i(x):
+\quad
+\sup_{\|C_i b_i\|_2\le\rho_i}
+\langle S_i x+s_i^0,b_i\rangle-(g_i^\top x+h_i)\le0.
+\]
+The residual library matches the ellipsoid-support row of
+\Cref{tab:residual-templates}, yielding the exact certificate
+\[
+R_i(x)=
+\rho_i\|C_i^{-T}(S_i x+s_i^0)\|_2-(g_i^\top x+h_i).
+\]
+For numerical modeling it is usually preferable not to form $C_i^{-T}$
+explicitly. Introduce $q_i$ and impose
+\[
+C_i^\top q_i=S_i x+s_i^0,\qquad
+\rho_i\|q_i\|_2\le g_i^\top x+h_i.
+\]
+Thus the full cone model uses variables
+\[
+x,\quad \tau,\quad r,\quad q_1,\dots,q_m
+\]
+and constraints
+\[
+\|Ax-y\|_2\le\tau,\qquad
+\|x\|_2\le r,\qquad
+C_i^\top q_i=S_i x+s_i^0,\qquad
+\rho_i\|q_i\|_2\le g_i^\top x+h_i.
+\]
+The aggregate second-order cone dimensions are
+\[
+(n+1)+(p+1)+\sum_{i=1}^m(d_i+1),
+\]
+where $A\in\R^{n\times p}$ and $b_i\in\R^{d_i}$. The compiler certificate is
+exact, so \Cref{thm:compiler-soundness} says the projected feasible set in $x$
+is precisely the original robust feasible set.
+
+\section{Quadratic Payloads and S-Lemma SDP Compilation}
+\label{sec:s-lemma}
+
+Now let the uncertain-direction payload be quadratic:
+\[
+P(a,b)=r(a)+s(a)^\top b+\frac12 b^\top H(a)b,
+\qquad H(a)=H(a)^\top.
+\]
+We want an epigraph for
+\[
+\sup_{\|Cb\|_2\le\rho}P(a,b)\le t.
+\]
+
+\begin{proposition}[S-lemma epigraph]
+\label{prop:s-lemma}
+Assume $C^\top C\succ0$ and $\rho>0$. Then the ellipsoid has nonempty interior
+and Slater holds, since $b=0$ satisfies
+$\rho^2-b^\top C^\top Cb>0$.
+For fixed $a$, the epigraph condition
+\[
+\sup_{\|Cb\|_2\le\rho}
+\left(r(a)+s(a)^\top b+\frac12 b^\top H(a)b\right)\le t
+\]
+is equivalent to the existence of $\lambda\ge0$ such that
+\[
+\begin{bmatrix}
+\lambda C^\top C-\frac12 H(a) & -\frac12 s(a)\\
+-\frac12 s(a)^\top & t-r(a)-\lambda\rho^2
+\end{bmatrix}
+\succeq0.
+\]
+If $H(a),s(a),r(a)$ depend affinely on the outer variables, this is an SDP
+epigraph.
+\end{proposition}
+
+\begin{proof}
+The desired condition is
+\[
+t-r(a)-s(a)^\top b-\frac12 b^\top H(a)b\ge0
+\quad
+\text{for all }b\text{ with }\rho^2-b^\top C^\top Cb\ge0.
+\]
+By the S-lemma under Slater/nonempty-interior hypotheses
+\citep{Yakubovich1971,PolikTerlaky2007}, this holds iff there exists
+$\lambda\ge0$ such that
+\[
+t-r(a)-s(a)^\top b-\frac12 b^\top H(a)b
+-\lambda(\rho^2-b^\top C^\top Cb)\ge0
+\]
+for all $b$. This global quadratic nonnegativity is exactly the displayed
+positive semidefinite matrix condition.
+\end{proof}
+
+\begin{remark}[Where SDP exactness can fail]
+\Cref{prop:s-lemma} is exact for a single ellipsoidal quadratic constraint with
+Slater. Multiple quadratic constraints, nonconvex dependence of $H,s,r$ on the
+outer variables, or nonquadratic uncertain payloads require either stronger
+structure or relaxations. In those cases residual compilation still identifies
+the subproblem, but the SDP may be an upper envelope rather than an exact
+reformulation.
+\end{remark}
+
+\section{Research Program: Cost-Modeled Partial Compilation}
+\label{sec:research-program}
+
+The systems contribution suggested by the residual calculus is not a compiler
+that always reformulates every matched atom. Existing robust optimization
+modeling systems already implement many such transformations. The sharper goal
+is a compiler that sometimes declines to compile. It should use certificates
+for correctness and a cost model for strategy.
+
+The exactness checks should also be disciplined rather than semantic. A
+prototype should inherit a DCP/DSP-style grammar that proves convexity,
+concavity, and conic representability by construction. Arbitrary user
+expressions should not be accepted merely because a formal residual identity can
+be written down.
+
+\subsection{Compile-or-oracle decisions}
+\label{subsec:compile-or-oracle}
+
+For each robust atom $i$, let the compiler record
+\[
+\mathsf{cert}_i\in\{\mathrm{exact},\mathrm{upper},\mathrm{relaxation},\mathrm{oracle}\},
+\]
+a solver representation cost $\mathsf{ConeCost}_i$, and an oracle cost model
+$\mathsf{OracleCost}_i(\delta)$. A simple decision rule is
+\[
+\text{compile atom }i
+\quad\Longleftrightarrow\quad
+\mathsf{ConeCost}_i
+\le
+\widehat K_i\,\mathsf{OracleCost}_i(\delta)
+\quad\text{and}\quad
+\mathsf{cert}_i\ \text{is acceptable}.
+\]
+Here $\widehat K_i$ estimates the number of oracle calls that would be made for
+atom $i$ at the target outer tolerance. This rule is intentionally schematic:
+the useful research problem is to calibrate $\mathsf{ConeCost}_i$ and
+$\widehat K_i$ well enough to predict regime boundaries.
+
+For ellipsoidal linear atoms, the SOCP lift adds one cone of dimension $d_i+1$
+and usually dominates an oracle treatment. For quadratic ellipsoidal atoms, the
+S-lemma lift adds a semidefinite block of size $d_i+1$ per atom; at large $m$
+or $d_i$, cutting-plane methods with trust-region oracles may be cheaper. Thus
+the first nontrivial benchmark is not ``compiled versus uncompiled'' in the
+abstract, but the crossover between SDP compilation and oracle exposure.
+
+\subsection{Hybrid master--oracle algorithm}
+\label{subsec:hybrid-algorithm}
+
+Partition the robust atoms into
+\[
+I_{\mathrm{conic}},\qquad I_{\mathrm{env}},\qquad I_{\mathrm{oracle}},
+\]
+where $I_{\mathrm{conic}}$ contains exact conic residuals selected by the cost
+model, $I_{\mathrm{env}}$ contains conservative upper envelopes, and
+$I_{\mathrm{oracle}}$ contains atoms left to pessimizing oracles. The master
+problem contains all conic and upper-envelope certificates and a growing set of
+cuts from oracle atoms. A generic loop is:
+\begin{enumerate}[leftmargin=*, itemsep=0.35ex]
+\item Solve the current master problem to obtain $x^k$.
+\item For each $i\in I_{\mathrm{oracle}}$, call a pessimizing oracle to estimate
+$R_i(x^k)=\sup_{b\in U_i}\phi_i(x^k,b)$.
+\item If all oracle residuals are below tolerance, return $x^k$ with the
+compiled certificates and oracle certificates.
+\item Otherwise add violated cuts or scenarios and re-solve the master.
+\end{enumerate}
+This hybrid inherits the correctness status of its pieces: exact conic atoms
+preserve feasibility, upper envelopes are conservative, and oracle atoms require
+standard cutting-plane termination or approximation guarantees.
+
+The engineering question is warm-starting. Interior-point solvers provide robust
+accuracy but limited warm starts for repeatedly changing masters. A practical
+implementation should therefore compare an interior-point master with
+first-order, active-set, or incremental conic methods on the same certificate
+set.
+
+\subsection{Benchmark agenda}
+\label{subsec:benchmark-agenda}
+
+The empirical program should be designed around regime boundaries rather than
+cherry-picked wins.
+\begin{enumerate}[leftmargin=*, itemsep=0.35ex]
+\item \textbf{Tolerance coupling.} Run a cutting-set method with inner
+tolerance $\delta$ swept against outer tolerance $\varepsilon$, measuring
+oracle calls, infeasibility, and when the outer loop stalls.
+\item \textbf{SDP crossover.} Compare S-lemma SDP compilation with
+trust-region-oracle cutting planes for quadratic atoms over a grid such as
+$m\in\{10,100,1000\}$ and $d\in\{10,100,500\}$.
+\item \textbf{Hybrid mixed instances.} Combine budget uncertainty, ellipsoidal
+linear atoms, quadratic ellipsoidal atoms, and a Wasserstein expectation
+constraint. Compare full reformulation, pure cutting planes, and the
+cost-modeled hybrid.
+\item \textbf{Prediction quality.} Measure whether the compiler's estimated
+crossover agrees with observed wall-clock and accuracy outcomes.
+\end{enumerate}
+Portfolio optimization, robust regression, and Wasserstein DRO classification
+are natural instance families because they mix LP/SOCP-friendly atoms with
+heavier SDP or transport components.
+
+\section{Implementation-Level Oracle Accounting}
+\label{sec:oracle-accounting}
+
+Cutting-plane methods with pessimizing oracles are a standard implementation
+strategy for robust convex optimization when a closed robust counterpart is not
+available~\citep{MutapcicBoyd2009}. For atoms that match an exact row of
+\Cref{tab:residual-templates}, however, reaching that oracle layer is a missed
+compilation opportunity. The accounting below should be read as an
+implementation diagnostic: it measures the extra tolerance-coupled oracle layer
+present in a modeling stack that fails to apply a known exact residual
+certificate. It is not an oracle lower bound for all algorithms.
+
+\begin{proposition}[Accounting diagnostic for missed residual templates]
+\label{prop:oracle-accounting}
+Consider robust linear ellipsoidal constraints
+\[
+\sup_{\|C_i b\|_2\le\rho_i}\langle s_i(x),b\rangle\le\gamma_i(x),
+\qquad i=1,\dots,m,
+\]
+where $s_i$ and $\gamma_i$ are affine and $C_i\in\R^{d_i\times d_i}$ is
+nonsingular. The compiled formulation is the SOCP
+\[
+\rho_i\|C_i^{-T}s_i(x)\|_2\le\gamma_i(x),\qquad i=1,\dots,m.
+\]
+Equivalently, an implementation may introduce $q_i$ and impose
+\[
+C_i^\top q_i=s_i(x),\qquad \rho_i\|q_i\|_2\le\gamma_i(x),
+\]
+avoiding explicit matrix inversion. This is an exact residual certificate in
+the sense of \Cref{def:certificate}.
+
+An interior-point implementation solves this compiled problem to tolerance
+$\varepsilon$ in
+\[
+T_{\mathrm{SOCP}}(\varepsilon)
+=
+O\!\left(N_{\mathrm{it}}\cdot \mathsf{LinSys}(n,k)\right),
+\qquad
+N_{\mathrm{it}}=O(\log(1/\varepsilon)),
+\]
+where $k=\sum_i(d_i+1)$ is the aggregate SOC size.
+
+By contrast, suppose a modeling stack does not match this exact template and
+passes each inner maximization to a black-box support oracle with stipulated
+cost
+\[
+\mathsf{SUP}(d_i,\delta)
+=
+\Theta(d_i^\omega\log(1/\delta)),
+\qquad \omega\in[2,3].
+\]
+If the method uses $K_{\mathrm{eval}}$ such oracle calls per outer iteration,
+then its per-iteration modeled oracle overhead is
+\[
+T_{\mathrm{oracle}}(\delta)
+=
+K_{\mathrm{eval}}\sum_{i=1}^m\mathsf{SUP}(d_i,\delta).
+\]
+With $\delta=\Theta(\varepsilon)$, residual compilation removes the additive
+modeled overhead
+\[
+\Theta\!\left(
+K_{\mathrm{eval}}\sum_i d_i^\omega\log(1/\varepsilon)
+\right)
+\]
+relative to this oracle-based implementation model.
+\end{proposition}
+
+\begin{proof}
+The SOCP formulation follows from \Cref{lem:ellipsoid-support}. Standard
+path-following interior-point estimates give the stated iteration count and
+linear-system bottleneck for conic programs
+\citep{NesterovNemirovskii1994,Renegar2001,BoydVandenberghe2004}. The oracle
+comparison is by assumption: each value or subgradient call invokes the modeled
+support routine. The compiled problem evaluates the support functions by conic
+constraints instead, so the stipulated inner oracle layer is absent.
+\end{proof}
+
+\begin{remark}[Quadratic atoms]
+For the quadratic ellipsoidal atoms in \Cref{prop:s-lemma}, the same accounting
+has SDP rather than SOCP blocks. A method that evaluates
+$\sup_{\|Cb\|_2\le\rho}(r+s^\top b+\frac12b^\top Hb)$ by repeated
+trust-region solves carries an inner tolerance $\delta$ and oracle cost. The
+S-lemma certificate moves that work into one semidefinite block per atom. The
+resulting comparison is again implementation-level: it measures whether the
+inner maximization is compiled into the cone model or exposed as a separate
+oracle.
+\end{remark}
+
+\begin{remark}[Not a lower bound]
+\Cref{prop:oracle-accounting} is not a lower-bound theorem against all methods.
+It compares two implementations: one that treats the robust inner maximizations
+as oracles, and one that uses the residual support-function compilation. A
+method that already substitutes the support function has already performed the
+same compilation. The empirical version of this claim is the benchmark agenda
+in \Cref{subsec:benchmark-agenda}.
+\end{remark}
+
+\section{Compiler Workflow}
+\label{sec:workflow}
+
+A residual compiler for a robust optimization model follows a short checklist.
+\begin{enumerate}[leftmargin=*, itemsep=0.35ex]
+\item \textbf{Expose the quantifier skeleton.} Identify the existential
+decisions, the universal uncertainty variables, and the scalar payload
+$\Phi_x(a,b)$.
+\item \textbf{Choose the enrichment.} In this paper the main base is
+$\Rmin$, with transport and divergence structures entering through residual
+duals.
+\item \textbf{Compute the residual.} Replace
+$\sup_b(P(a,b)\dotminus Q(b,x))$ by a support function, Kantorovich dual, divergence
+dual, SOCP, or SDP epigraph.
+\item \textbf{Emit a certificate.} Mark each residual as exact, an upper
+envelope, or a relaxation, using the language of \Cref{def:certificate}.
+\item \textbf{Check exactness.} Use Sion/\BC{} hypotheses or the template
+obligations in \Cref{tab:residual-templates} when the compiled residual is
+claimed equal to the original alternation. Otherwise leave the certificate as a
+sound upper envelope or declared relaxation.
+\item \textbf{Choose a strategy.} Use a cost model to decide whether to compile
+the atom, emit a conservative envelope, or expose it to a pessimizing oracle.
+\item \textbf{Solve the hybrid.} Build a master problem containing selected
+conic certificates and cuts from oracle atoms, as in
+\Cref{subsec:hybrid-algorithm}.
+\end{enumerate}
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+Residual compilation gives a common mathematical spine for robust
+counterparts, but the plausible practical contribution is narrower:
+certificate-aware, cost-modeled partial compilation. The enriched Kan
+comparison supplies the canonical residual envelope; Beck--Chevalley/Sion
+exactness tells when the envelope is exact; residual certificates state whether
+a compiler output is an equivalence, an upper envelope, or a relaxation; and
+structured geometries make selected residuals executable. The research path is
+therefore a systems-and-methods one: build on DCP/DSP infrastructure, compile
+cheap exact LP/SOCP residuals, avoid blindly introducing large SDP blocks, leave
+ill-structured atoms to oracle/cutting-plane methods, and validate the strategy
+by predicting crossover regimes rather than by claiming a generic speedup.
+
+\section*{Declarations}
+
+\noindent\textbf{Funding.}
+No external funding was received for this work.
+
+\medskip
+\noindent\textbf{Competing interests.}
+The author declares no competing interests.
+
+\medskip
+\noindent\textbf{Author contributions.}
+Sole author: conceptualization, methodology, formal analysis, and writing.
+
+\medskip
+\noindent\textbf{Acknowledgments.}
+The author used large language models for drafting, proofing, and \LaTeX{}
+formatting assistance. The author is responsible for the content and any errors.
+
+\medskip
+\noindent\textbf{License.}
+This preprint is distributed under the Creative Commons Attribution 4.0
+International (CC BY 4.0) license.
+
+\bibliographystyle{plainnat}
+\bibliography{ResidualCompilation}
+
+\end{document}

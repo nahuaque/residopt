@@ -60,6 +60,7 @@ class SolveTrace:
     iterations: int = 1
     oracle_calls: int = 0
     cuts: int = 0
+    cut_points: tuple[tuple[int, np.ndarray], ...] = ()
 
     @property
     def total_seconds(self) -> float:
@@ -85,6 +86,7 @@ class TrialResult:
     d: int
     activity: float
     target_active_fraction: float | None
+    robust_tolerance: float
     inner_tolerance: float
     compiled_status: str
     baseline_status: str
@@ -129,14 +131,21 @@ class SummaryResult:
     d: int
     activity: float
     target_active_fraction: float | None
+    robust_tolerance: float
     inner_tolerance: float
     compiled_status: str
     baseline_status: str
     compiled_total_seconds: float
+    compiled_total_seconds_min: float
+    compiled_total_seconds_max: float
     compiled_build_seconds: float
     compiled_solve_wall_seconds: float
     compiled_solver_seconds: float
+    compiled_solver_seconds_min: float
+    compiled_solver_seconds_max: float
     baseline_total_seconds: float
+    baseline_total_seconds_min: float
+    baseline_total_seconds_max: float
     baseline_build_seconds: float
     baseline_solve_wall_seconds: float
     baseline_solver_seconds: float
@@ -144,8 +153,14 @@ class SummaryResult:
     compiled_modeling_seconds: float
     baseline_modeling_seconds: float
     baseline_core_oracle_seconds: float
+    baseline_core_oracle_seconds_min: float
+    baseline_core_oracle_seconds_max: float
     core_uplift: float
+    core_uplift_min: float
+    core_uplift_max: float
     uplift: float
+    uplift_min: float
+    uplift_max: float
     baseline_iterations: float
     oracle_calls: float
     cuts: float
@@ -162,6 +177,31 @@ class SummaryResult:
     feasible_inner_ceiling: float | None
 
 
+@dataclass(frozen=True)
+class AmortizationResult:
+    case: str
+    strategy: str
+    workload_size: int
+    n: int
+    p: int
+    m: int
+    d: int
+    target_active_fraction: float | None
+    build_seconds: float
+    solve_wall_seconds: float
+    solver_seconds: float
+    oracle_seconds: float
+    total_seconds: float
+    median_marginal_seconds: float
+    min_marginal_seconds: float
+    max_marginal_seconds: float
+    iterations: float
+    oracle_calls: float
+    cuts: float
+    final_cut_pool: int
+    feasible_rate: float
+
+
 SMOKE_CONFIGS = (
     BenchmarkConfig("small", seed=11, n=40, p=8, m=8, d=4),
     BenchmarkConfig("medium", seed=17, n=80, p=12, m=24, d=6),
@@ -174,20 +214,40 @@ SCALE_CONFIGS = (
 )
 
 ACTIVITY_SWEEP_CONFIGS = (
-    BenchmarkConfig("active_005", seed=41, n=80, p=80, m=80, d=12, target_active_fraction=0.05),
-    BenchmarkConfig("active_010", seed=41, n=80, p=80, m=80, d=12, target_active_fraction=0.10),
-    BenchmarkConfig("active_025", seed=41, n=80, p=80, m=80, d=12, target_active_fraction=0.25),
-    BenchmarkConfig("active_050", seed=41, n=80, p=80, m=80, d=12, target_active_fraction=0.50),
-    BenchmarkConfig("active_075", seed=41, n=80, p=80, m=80, d=12, target_active_fraction=0.75),
-    BenchmarkConfig("active_090", seed=41, n=80, p=80, m=80, d=12, target_active_fraction=0.90),
+    BenchmarkConfig(
+        "active_005", seed=41, n=80, p=80, m=80, d=12, target_active_fraction=0.05
+    ),
+    BenchmarkConfig(
+        "active_010", seed=41, n=80, p=80, m=80, d=12, target_active_fraction=0.10
+    ),
+    BenchmarkConfig(
+        "active_025", seed=41, n=80, p=80, m=80, d=12, target_active_fraction=0.25
+    ),
+    BenchmarkConfig(
+        "active_050", seed=41, n=80, p=80, m=80, d=12, target_active_fraction=0.50
+    ),
+    BenchmarkConfig(
+        "active_075", seed=41, n=80, p=80, m=80, d=12, target_active_fraction=0.75
+    ),
+    BenchmarkConfig(
+        "active_090", seed=41, n=80, p=80, m=80, d=12, target_active_fraction=0.90
+    ),
 )
 
 STRESS_CONFIGS = (
     BenchmarkConfig("m1000_d200", seed=37, n=240, p=32, m=1000, d=200, max_iters=12),
 )
 
+AMORTIZATION_CONFIGS = (
+    BenchmarkConfig(
+        "amort_active_050", seed=41, n=80, p=80, m=80, d=12, target_active_fraction=0.50
+    ),
+    BenchmarkConfig("amort_m200_d50", seed=31, n=180, p=24, m=200, d=50, max_iters=25),
+)
+
 BASELINES = ("eager", "lazy")
 CUT_POLICIES = ("all", "most_violated")
+ROBUST_TOLERANCE_SWEEP = (1e-3, 1e-4, 1e-5, 1e-6, 1e-7)
 
 
 def choose_solver() -> str | None:
@@ -229,7 +289,9 @@ def build_instance(config: BenchmarkConfig) -> RegressionInstance:
         C = np.diag(0.75 + 0.75 * rng.random(config.d))
         S = rng.normal(size=(config.d, config.p)) / np.sqrt(config.p)
         s_at_truth = S @ truth
-        support_at_truth = config.rho * np.linalg.norm(np.linalg.solve(C.T, s_at_truth), 2)
+        support_at_truth = config.rho * np.linalg.norm(
+            np.linalg.solve(C.T, s_at_truth), 2
+        )
         atoms.append(
             EllipsoidSupportAtom(
                 atom_id=f"ellipsoid_{index}",
@@ -246,7 +308,9 @@ def build_instance(config: BenchmarkConfig) -> RegressionInstance:
 
 def build_controlled_active_instance(config: BenchmarkConfig) -> RegressionInstance:
     if config.n != config.p or config.d < 2 or config.p < 2:
-        raise ValueError("controlled active-fraction instances require n == p and d,p >= 2")
+        raise ValueError(
+            "controlled active-fraction instances require n == p and d,p >= 2"
+        )
 
     A = np.eye(config.p)
     y = np.zeros(config.p)
@@ -286,7 +350,9 @@ def build_controlled_active_instance(config: BenchmarkConfig) -> RegressionInsta
     return RegressionInstance(A=A, y=y, eta=0.0, atoms=tuple(atoms))
 
 
-def regression_model(instance: RegressionInstance) -> tuple[cp.Variable, cp.Expression, list[object]]:
+def regression_model(
+    instance: RegressionInstance,
+) -> tuple[cp.Variable, cp.Expression, list[object]]:
     _, p = instance.A.shape
     x = cp.Variable(p, name="x")
     tau = cp.Variable(nonneg=True, name="tau")
@@ -299,16 +365,37 @@ def regression_model(instance: RegressionInstance) -> tuple[cp.Variable, cp.Expr
     return x, objective, constraints
 
 
+def parameterized_regression_model(
+    instance: RegressionInstance,
+) -> tuple[cp.Variable, cp.Parameter, cp.Expression, list[object]]:
+    _, p = instance.A.shape
+    x = cp.Variable(p, name="x")
+    y_param = cp.Parameter(instance.y.shape, name="y")
+    y_param.value = instance.y
+    tau = cp.Variable(nonneg=True, name="tau")
+    radius = cp.Variable(nonneg=True, name="radius")
+    objective = tau + instance.eta * radius
+    constraints = [
+        cp.norm(instance.A @ x - y_param, 2) <= tau,
+        cp.norm(x, 2) <= radius,
+    ]
+    return x, y_param, objective, constraints
+
+
 def pessimizing_oracle(
     atom: EllipsoidSupportAtom,
     x_value: np.ndarray,
 ) -> tuple[float, np.ndarray]:
     worst_case = atom.worst_case_point(x_value)
-    residual = float((atom.S @ x_value + atom.s0) @ worst_case - (atom.g @ x_value + atom.h))
+    residual = float(
+        (atom.S @ x_value + atom.s0) @ worst_case - (atom.g @ x_value + atom.h)
+    )
     return residual, worst_case
 
 
-def scenario_cut(atom: EllipsoidSupportAtom, x: cp.Variable, worst_case: np.ndarray) -> object:
+def scenario_cut(
+    atom: EllipsoidSupportAtom, x: cp.Variable, worst_case: np.ndarray
+) -> object:
     coefficients = atom.S.T @ worst_case - atom.g
     rhs = atom.h - float(atom.s0 @ worst_case)
     return coefficients @ x <= rhs
@@ -356,7 +443,9 @@ def run_compiled(
     build_seconds = time.perf_counter() - build_start
 
     solve_start = time.perf_counter()
-    value = compiled.solve(solver=solver, **solve_kwargs(solver, config.solver_tolerance))
+    value = compiled.solve(
+        solver=solver, **solve_kwargs(solver, config.solver_tolerance)
+    )
     solve_wall_seconds = time.perf_counter() - solve_start
     return SolveTrace(
         status=compiled.problem.status,
@@ -375,8 +464,7 @@ def evaluate_atoms(
 ) -> tuple[list[tuple[int, float, np.ndarray]], float]:
     start = time.perf_counter()
     evaluations = [
-        (index, *pessimizing_oracle(atoms[index], x_value))
-        for index in indices
+        (index, *pessimizing_oracle(atoms[index], x_value)) for index in indices
     ]
     return evaluations, time.perf_counter() - start
 
@@ -389,9 +477,15 @@ def run_cutting_plane(
     baseline: str,
     cut_policy: str,
     inner_tolerance: float,
+    initial_cut_points: Sequence[tuple[int, np.ndarray]] = (),
 ) -> SolveTrace:
     x, objective, base_constraints = regression_model(instance)
-    cuts: list[object] = []
+    cut_points = [
+        (index, np.asarray(point, dtype=float)) for index, point in initial_cut_points
+    ]
+    cuts: list[object] = [
+        scenario_cut(instance.atoms[index], x, point) for index, point in cut_points
+    ]
     build_seconds = 0.0
     solve_wall_seconds = 0.0
     solver_seconds = 0.0
@@ -408,7 +502,11 @@ def run_cutting_plane(
         build_seconds += time.perf_counter() - build_start
 
         solve_start = time.perf_counter()
-        value = float(problem.solve(solver=solver, **solve_kwargs(solver, config.solver_tolerance)))
+        value = float(
+            problem.solve(
+                solver=solver, **solve_kwargs(solver, config.solver_tolerance)
+            )
+        )
         solve_wall_seconds += time.perf_counter() - solve_start
         solver_seconds += solver_core_seconds(problem)
         status = problem.status
@@ -425,14 +523,24 @@ def run_cutting_plane(
         oracle_seconds += elapsed
         oracle_calls += len(check_indices)
         residuals_by_index = {index: residual for index, residual, _ in evaluations}
-        worst_cases_by_index = {index: worst_case for index, _, worst_case in evaluations}
+        worst_cases_by_index = {
+            index: worst_case for index, _, worst_case in evaluations
+        }
         did_full_pass = len(check_indices) == len(instance.atoms)
 
-        if baseline == "lazy" and not any(
-            residual > inner_tolerance for residual in residuals_by_index.values()
-        ) and not did_full_pass:
-            remaining = [index for index in all_indices if index not in residuals_by_index]
-            extra_evaluations, elapsed = evaluate_atoms(instance.atoms, remaining, x_value)
+        if (
+            baseline == "lazy"
+            and not any(
+                residual > inner_tolerance for residual in residuals_by_index.values()
+            )
+            and not did_full_pass
+        ):
+            remaining = [
+                index for index in all_indices if index not in residuals_by_index
+            ]
+            extra_evaluations, elapsed = evaluate_atoms(
+                instance.atoms, remaining, x_value
+            )
             oracle_seconds += elapsed
             oracle_calls += len(remaining)
             for index, residual, worst_case in extra_evaluations:
@@ -441,7 +549,9 @@ def run_cutting_plane(
             did_full_pass = True
 
         violated = [
-            index for index, residual in residuals_by_index.items() if residual > inner_tolerance
+            index
+            for index, residual in residuals_by_index.items()
+            if residual > inner_tolerance
         ]
         if did_full_pass and not violated:
             final_status = "verified"
@@ -464,19 +574,24 @@ def run_cutting_plane(
                 iterations=iteration,
                 oracle_calls=oracle_calls,
                 cuts=len(cuts),
+                cut_points=tuple(cut_points),
             )
 
         if cut_policy == "most_violated" and violated:
             violated = [max(violated, key=residuals_by_index.__getitem__)]
 
         for index in violated:
-            cuts.append(scenario_cut(instance.atoms[index], x, worst_cases_by_index[index]))
+            point = worst_cases_by_index[index]
+            cuts.append(scenario_cut(instance.atoms[index], x, point))
+            cut_points.append((index, point))
         active_indices = violated
 
     return SolveTrace(
         status=status,
         objective=value,
-        x_value=np.asarray(x.value, dtype=float) if x.value is not None else np.array([]),
+        x_value=np.asarray(x.value, dtype=float)
+        if x.value is not None
+        else np.array([]),
         build_seconds=build_seconds,
         solve_wall_seconds=solve_wall_seconds,
         solver_seconds=solver_seconds,
@@ -484,6 +599,7 @@ def run_cutting_plane(
         iterations=config.max_iters,
         oracle_calls=oracle_calls,
         cuts=len(cuts),
+        cut_points=tuple(cut_points),
     )
 
 
@@ -518,11 +634,23 @@ def run_trial(
         robust_tolerance=config.robust_tolerance,
         active_tolerance=config.active_tolerance,
     )
-    compiled_modeling = modeling_seconds(compiled.solve_wall_seconds, compiled.solver_seconds)
-    baseline_modeling = modeling_seconds(cutting.solve_wall_seconds, cutting.solver_seconds)
+    compiled_modeling = modeling_seconds(
+        compiled.solve_wall_seconds, compiled.solver_seconds
+    )
+    baseline_modeling = modeling_seconds(
+        cutting.solve_wall_seconds, cutting.solver_seconds
+    )
     baseline_core_oracle = cutting.solver_seconds + cutting.oracle_seconds
-    uplift = cutting.total_seconds / compiled.total_seconds if compiled.total_seconds > 0 else float("inf")
-    core_uplift = baseline_core_oracle / compiled.solver_seconds if compiled.solver_seconds > 0 else float("inf")
+    uplift = (
+        cutting.total_seconds / compiled.total_seconds
+        if compiled.total_seconds > 0
+        else float("inf")
+    )
+    core_uplift = (
+        baseline_core_oracle / compiled.solver_seconds
+        if compiled.solver_seconds > 0
+        else float("inf")
+    )
     return TrialResult(
         case=config.name,
         baseline=baseline,
@@ -534,6 +662,7 @@ def run_trial(
         d=config.d,
         activity=config.activity,
         target_active_fraction=config.target_active_fraction,
+        robust_tolerance=config.robust_tolerance,
         inner_tolerance=inner_tolerance,
         compiled_status=compiled.status,
         baseline_status=cutting.status,
@@ -571,18 +700,36 @@ def median(values: Iterable[float]) -> float:
     return float(statistics.median(values))
 
 
+def minimum(values: Iterable[float]) -> float:
+    return float(min(values))
+
+
+def maximum(values: Iterable[float]) -> float:
+    return float(max(values))
+
+
 def status_summary(values: Iterable[str]) -> str:
     unique = sorted(set(values))
     return unique[0] if len(unique) == 1 else "mixed:" + ",".join(unique)
 
 
 def summarize_trials(trials: list[TrialResult]) -> list[SummaryResult]:
-    grouped: dict[tuple[str, str, str, float], list[TrialResult]] = defaultdict(list)
+    grouped: dict[tuple[str, str, str, float, float], list[TrialResult]] = defaultdict(
+        list
+    )
     for trial in trials:
-        grouped[(trial.case, trial.baseline, trial.cut_policy, trial.inner_tolerance)].append(trial)
+        grouped[
+            (
+                trial.case,
+                trial.baseline,
+                trial.cut_policy,
+                trial.robust_tolerance,
+                trial.inner_tolerance,
+            )
+        ].append(trial)
 
     summaries: list[SummaryResult] = []
-    for (_, _, _, _), group in grouped.items():
+    for group in grouped.values():
         first = group[0]
         summaries.append(
             SummaryResult(
@@ -596,62 +743,138 @@ def summarize_trials(trials: list[TrialResult]) -> list[SummaryResult]:
                 d=first.d,
                 activity=first.activity,
                 target_active_fraction=first.target_active_fraction,
+                robust_tolerance=first.robust_tolerance,
                 inner_tolerance=first.inner_tolerance,
-                compiled_status=status_summary(trial.compiled_status for trial in group),
-                baseline_status=status_summary(trial.baseline_status for trial in group),
-                compiled_total_seconds=median(trial.compiled_total_seconds for trial in group),
-                compiled_build_seconds=median(trial.compiled_build_seconds for trial in group),
+                compiled_status=status_summary(
+                    trial.compiled_status for trial in group
+                ),
+                baseline_status=status_summary(
+                    trial.baseline_status for trial in group
+                ),
+                compiled_total_seconds=median(
+                    trial.compiled_total_seconds for trial in group
+                ),
+                compiled_total_seconds_min=minimum(
+                    trial.compiled_total_seconds for trial in group
+                ),
+                compiled_total_seconds_max=maximum(
+                    trial.compiled_total_seconds for trial in group
+                ),
+                compiled_build_seconds=median(
+                    trial.compiled_build_seconds for trial in group
+                ),
                 compiled_solve_wall_seconds=median(
                     trial.compiled_solve_wall_seconds for trial in group
                 ),
-                compiled_solver_seconds=median(trial.compiled_solver_seconds for trial in group),
-                baseline_total_seconds=median(trial.baseline_total_seconds for trial in group),
-                baseline_build_seconds=median(trial.baseline_build_seconds for trial in group),
+                compiled_solver_seconds=median(
+                    trial.compiled_solver_seconds for trial in group
+                ),
+                compiled_solver_seconds_min=minimum(
+                    trial.compiled_solver_seconds for trial in group
+                ),
+                compiled_solver_seconds_max=maximum(
+                    trial.compiled_solver_seconds for trial in group
+                ),
+                baseline_total_seconds=median(
+                    trial.baseline_total_seconds for trial in group
+                ),
+                baseline_total_seconds_min=minimum(
+                    trial.baseline_total_seconds for trial in group
+                ),
+                baseline_total_seconds_max=maximum(
+                    trial.baseline_total_seconds for trial in group
+                ),
+                baseline_build_seconds=median(
+                    trial.baseline_build_seconds for trial in group
+                ),
                 baseline_solve_wall_seconds=median(
                     trial.baseline_solve_wall_seconds for trial in group
                 ),
-                baseline_solver_seconds=median(trial.baseline_solver_seconds for trial in group),
-                baseline_oracle_seconds=median(trial.baseline_oracle_seconds for trial in group),
-                compiled_modeling_seconds=median(trial.compiled_modeling_seconds for trial in group),
-                baseline_modeling_seconds=median(trial.baseline_modeling_seconds for trial in group),
+                baseline_solver_seconds=median(
+                    trial.baseline_solver_seconds for trial in group
+                ),
+                baseline_oracle_seconds=median(
+                    trial.baseline_oracle_seconds for trial in group
+                ),
+                compiled_modeling_seconds=median(
+                    trial.compiled_modeling_seconds for trial in group
+                ),
+                baseline_modeling_seconds=median(
+                    trial.baseline_modeling_seconds for trial in group
+                ),
                 baseline_core_oracle_seconds=median(
                     trial.baseline_core_oracle_seconds for trial in group
                 ),
+                baseline_core_oracle_seconds_min=minimum(
+                    trial.baseline_core_oracle_seconds for trial in group
+                ),
+                baseline_core_oracle_seconds_max=maximum(
+                    trial.baseline_core_oracle_seconds for trial in group
+                ),
                 core_uplift=median(trial.core_uplift for trial in group),
+                core_uplift_min=minimum(trial.core_uplift for trial in group),
+                core_uplift_max=maximum(trial.core_uplift for trial in group),
                 uplift=median(trial.uplift for trial in group),
-                baseline_iterations=median(trial.baseline_iterations for trial in group),
+                uplift_min=minimum(trial.uplift for trial in group),
+                uplift_max=maximum(trial.uplift for trial in group),
+                baseline_iterations=median(
+                    trial.baseline_iterations for trial in group
+                ),
                 oracle_calls=median(trial.oracle_calls for trial in group),
                 cuts=median(trial.cuts for trial in group),
                 objective_gap_abs=median(trial.objective_gap_abs for trial in group),
                 x_gap_l2=median(trial.x_gap_l2 for trial in group),
-                compiled_max_residual=median(trial.compiled_max_residual for trial in group),
-                baseline_max_residual=median(trial.baseline_max_residual for trial in group),
-                compiled_active_count=median(trial.compiled_active_count for trial in group),
-                baseline_active_count=median(trial.baseline_active_count for trial in group),
+                compiled_max_residual=median(
+                    trial.compiled_max_residual for trial in group
+                ),
+                baseline_max_residual=median(
+                    trial.baseline_max_residual for trial in group
+                ),
+                compiled_active_count=median(
+                    trial.compiled_active_count for trial in group
+                ),
+                baseline_active_count=median(
+                    trial.baseline_active_count for trial in group
+                ),
                 compiled_active_fraction=median(
                     trial.compiled_active_count / trial.m for trial in group
                 ),
                 baseline_active_fraction=median(
                     trial.baseline_active_count / trial.m for trial in group
                 ),
-                baseline_violated_count=median(trial.baseline_violated_count for trial in group),
+                baseline_violated_count=median(
+                    trial.baseline_violated_count for trial in group
+                ),
                 baseline_final_feasible_rate=statistics.fmean(
                     trial.baseline_final_feasible for trial in group
                 ),
                 feasible_inner_ceiling=None,
             )
         )
-    ceilings: dict[tuple[str, str, str], float] = {}
+    ceilings: dict[tuple[str, str, str, float], float] = {}
     for summary in summaries:
-        key = (summary.case, summary.baseline, summary.cut_policy)
-        if summary.baseline_final_feasible_rate >= 1.0 and summary.baseline_status == "verified":
+        key = (
+            summary.case,
+            summary.baseline,
+            summary.cut_policy,
+            summary.robust_tolerance,
+        )
+        if (
+            summary.baseline_final_feasible_rate >= 1.0
+            and summary.baseline_status == "verified"
+        ):
             ceilings[key] = max(ceilings.get(key, 0.0), summary.inner_tolerance)
 
     annotated = [
         replace(
             summary,
             feasible_inner_ceiling=ceilings.get(
-                (summary.case, summary.baseline, summary.cut_policy)
+                (
+                    summary.case,
+                    summary.baseline,
+                    summary.cut_policy,
+                    summary.robust_tolerance,
+                )
             ),
         )
         for summary in summaries
@@ -662,6 +885,7 @@ def summarize_trials(trials: list[TrialResult]) -> list[SummaryResult]:
             result.case,
             result.baseline,
             result.cut_policy,
+            result.robust_tolerance,
             result.inner_tolerance,
         ),
     )
@@ -681,6 +905,7 @@ def print_table(results: list[SummaryResult]) -> None:
         "base",
         "cutsel",
         "rep",
+        "outer",
         "inner",
         "m",
         "d",
@@ -720,6 +945,7 @@ def print_table(results: list[SummaryResult]) -> None:
             result.baseline,
             result.cut_policy,
             str(result.repeats),
+            f"{result.robust_tolerance:.0e}",
             f"{result.inner_tolerance:.0e}",
             str(result.m),
             str(result.d),
@@ -763,11 +989,260 @@ def print_table(results: list[SummaryResult]) -> None:
 
 
 def write_csv(path: Path, rows: Sequence[object]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=[field.name for field in fields(rows[0])])
+        writer = csv.DictWriter(
+            handle, fieldnames=[field.name for field in fields(rows[0])]
+        )
         writer.writeheader()
         for row in rows:
             writer.writerow(row.__dict__)
+
+
+def perturbed_y_values(
+    instance: RegressionInstance,
+    *,
+    seed: int,
+    workload_size: int,
+) -> list[np.ndarray]:
+    rng = np.random.default_rng(seed + 10_000)
+    norm_scale = np.linalg.norm(instance.y) / max(1.0, np.sqrt(instance.y.size))
+    noise_scale = 0.01 * max(1.0, norm_scale)
+    values = [instance.y]
+    for _ in range(workload_size - 1):
+        values.append(instance.y + noise_scale * rng.normal(size=instance.y.shape))
+    return values
+
+
+def run_compiled_amortization(
+    config: BenchmarkConfig,
+    instance: RegressionInstance,
+    y_values: Sequence[np.ndarray],
+    solver: str | None,
+) -> AmortizationResult:
+    build_start = time.perf_counter()
+    x, y_param, objective, base_constraints = parameterized_regression_model(instance)
+    compiled = ResidualCompiler().compile_problem(
+        objective=objective,
+        x=x,
+        atoms=instance.atoms,
+        base_constraints=base_constraints,
+    )
+    build_seconds = time.perf_counter() - build_start
+
+    solve_wall_times: list[float] = []
+    solver_seconds = 0.0
+    feasible: list[bool] = []
+    for y_value in y_values:
+        y_param.value = y_value
+        solve_start = time.perf_counter()
+        compiled.solve(solver=solver, **solve_kwargs(solver, config.solver_tolerance))
+        solve_wall_times.append(time.perf_counter() - solve_start)
+        solver_seconds += solver_core_seconds(compiled.problem)
+        if x.value is None:
+            feasible.append(False)
+            continue
+        diag = residual_diagnostics(
+            instance.atoms,
+            np.asarray(x.value, dtype=float),
+            robust_tolerance=config.robust_tolerance,
+            active_tolerance=config.active_tolerance,
+        )
+        feasible.append(diag.max_residual <= config.robust_tolerance)
+
+    solve_wall_seconds = sum(solve_wall_times)
+    return AmortizationResult(
+        case=config.name,
+        strategy="compiled_cached",
+        workload_size=len(y_values),
+        n=config.n,
+        p=config.p,
+        m=config.m,
+        d=config.d,
+        target_active_fraction=config.target_active_fraction,
+        build_seconds=build_seconds,
+        solve_wall_seconds=solve_wall_seconds,
+        solver_seconds=solver_seconds,
+        oracle_seconds=0.0,
+        total_seconds=build_seconds + solve_wall_seconds,
+        median_marginal_seconds=median(solve_wall_times),
+        min_marginal_seconds=minimum(solve_wall_times),
+        max_marginal_seconds=maximum(solve_wall_times),
+        iterations=1.0,
+        oracle_calls=0.0,
+        cuts=0.0,
+        final_cut_pool=0,
+        feasible_rate=statistics.fmean(feasible),
+    )
+
+
+def run_cutting_amortization(
+    config: BenchmarkConfig,
+    instance: RegressionInstance,
+    y_values: Sequence[np.ndarray],
+    solver: str | None,
+    *,
+    baseline: str,
+    warm_cuts: bool,
+) -> AmortizationResult:
+    cut_pool: tuple[tuple[int, np.ndarray], ...] = ()
+    solve_times: list[float] = []
+    feasible: list[bool] = []
+    build_seconds = 0.0
+    solve_wall_seconds = 0.0
+    solver_seconds = 0.0
+    oracle_seconds = 0.0
+    iterations: list[float] = []
+    oracle_calls: list[float] = []
+    cuts: list[float] = []
+
+    for y_value in y_values:
+        repeated_instance = replace(instance, y=y_value)
+        trace = run_cutting_plane(
+            config,
+            repeated_instance,
+            solver,
+            baseline=baseline,
+            cut_policy="all",
+            inner_tolerance=config.robust_tolerance,
+            initial_cut_points=cut_pool if warm_cuts else (),
+        )
+        solve_times.append(trace.total_seconds)
+        build_seconds += trace.build_seconds
+        solve_wall_seconds += trace.solve_wall_seconds
+        solver_seconds += trace.solver_seconds
+        oracle_seconds += trace.oracle_seconds
+        iterations.append(float(trace.iterations))
+        oracle_calls.append(float(trace.oracle_calls))
+        cuts.append(float(trace.cuts))
+        if trace.x_value.size == 0:
+            feasible.append(False)
+        else:
+            diag = residual_diagnostics(
+                instance.atoms,
+                trace.x_value,
+                robust_tolerance=config.robust_tolerance,
+                active_tolerance=config.active_tolerance,
+            )
+            feasible.append(diag.max_residual <= config.robust_tolerance)
+        if warm_cuts:
+            cut_pool = trace.cut_points
+
+    strategy = f"cut_{'warm' if warm_cuts else 'scratch'}_{baseline}"
+    return AmortizationResult(
+        case=config.name,
+        strategy=strategy,
+        workload_size=len(y_values),
+        n=config.n,
+        p=config.p,
+        m=config.m,
+        d=config.d,
+        target_active_fraction=config.target_active_fraction,
+        build_seconds=build_seconds,
+        solve_wall_seconds=solve_wall_seconds,
+        solver_seconds=solver_seconds,
+        oracle_seconds=oracle_seconds,
+        total_seconds=build_seconds + solve_wall_seconds + oracle_seconds,
+        median_marginal_seconds=median(solve_times),
+        min_marginal_seconds=minimum(solve_times),
+        max_marginal_seconds=maximum(solve_times),
+        iterations=statistics.fmean(iterations),
+        oracle_calls=statistics.fmean(oracle_calls),
+        cuts=statistics.fmean(cuts),
+        final_cut_pool=len(cut_pool),
+        feasible_rate=statistics.fmean(feasible),
+    )
+
+
+def run_amortization_suite(
+    configs: Sequence[BenchmarkConfig],
+    solver: str | None,
+    *,
+    workload_size: int,
+    baselines: Sequence[str],
+) -> list[AmortizationResult]:
+    rows: list[AmortizationResult] = []
+    for config in configs:
+        instance = build_instance(config)
+        y_values = perturbed_y_values(
+            instance, seed=config.seed, workload_size=workload_size
+        )
+        rows.append(run_compiled_amortization(config, instance, y_values, solver))
+        for baseline in baselines:
+            rows.append(
+                run_cutting_amortization(
+                    config,
+                    instance,
+                    y_values,
+                    solver,
+                    baseline=baseline,
+                    warm_cuts=False,
+                )
+            )
+            rows.append(
+                run_cutting_amortization(
+                    config,
+                    instance,
+                    y_values,
+                    solver,
+                    baseline=baseline,
+                    warm_cuts=True,
+                )
+            )
+    return rows
+
+
+def print_amortization_table(results: Sequence[AmortizationResult]) -> None:
+    headers = (
+        "case",
+        "strategy",
+        "N",
+        "m",
+        "d",
+        "target",
+        "build",
+        "solve",
+        "core",
+        "oracle",
+        "total",
+        "marg_med",
+        "marg_min",
+        "marg_max",
+        "iters",
+        "oracles",
+        "cuts",
+        "pool",
+        "feas",
+    )
+    rows = [
+        (
+            result.case,
+            result.strategy,
+            str(result.workload_size),
+            str(result.m),
+            str(result.d),
+            format_optional_fraction(result.target_active_fraction),
+            f"{result.build_seconds:.4f}",
+            f"{result.solve_wall_seconds:.4f}",
+            f"{result.solver_seconds:.4f}",
+            f"{result.oracle_seconds:.4f}",
+            f"{result.total_seconds:.4f}",
+            f"{result.median_marginal_seconds:.4f}",
+            f"{result.min_marginal_seconds:.4f}",
+            f"{result.max_marginal_seconds:.4f}",
+            f"{result.iterations:.1f}",
+            f"{result.oracle_calls:.1f}",
+            f"{result.cuts:.1f}",
+            str(result.final_cut_pool),
+            f"{100 * result.feasible_rate:.0f}%",
+        )
+        for result in results
+    ]
+    widths = [max(len(row[i]) for row in [headers, *rows]) for i in range(len(headers))]
+    print(" | ".join(value.ljust(widths[i]) for i, value in enumerate(headers)))
+    print("-+-".join("-" * width for width in widths))
+    for row in rows:
+        print(" | ".join(value.ljust(widths[i]) for i, value in enumerate(row)))
 
 
 def selected_configs(suite: str, case: str | None) -> list[BenchmarkConfig]:
@@ -777,6 +1252,8 @@ def selected_configs(suite: str, case: str | None) -> list[BenchmarkConfig]:
         configs = list(ACTIVITY_SWEEP_CONFIGS)
     elif suite == "stress":
         configs = list(STRESS_CONFIGS)
+    elif suite == "amortization":
+        configs = list(AMORTIZATION_CONFIGS)
     else:
         configs = list(SMOKE_CONFIGS)
     if case is not None:
@@ -788,15 +1265,19 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--suite",
-        choices=("smoke", "scale", "activity", "stress"),
+        choices=("smoke", "scale", "activity", "stress", "amortization"),
         default="smoke",
     )
     parser.add_argument(
         "--case",
         help="Run one case from the selected suite, for example large or m200_d50.",
     )
-    parser.add_argument("--repeat", type=int, default=20, help="Median repetitions per row.")
-    parser.add_argument("--baseline", choices=BASELINES, action="append", dest="baselines")
+    parser.add_argument(
+        "--repeat", type=int, default=20, help="Median repetitions per row."
+    )
+    parser.add_argument(
+        "--baseline", choices=BASELINES, action="append", dest="baselines"
+    )
     parser.add_argument(
         "--cut-policy",
         choices=CUT_POLICIES,
@@ -814,7 +1295,20 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Sweep inner oracle tolerances around a fixed robust feasibility tolerance.",
     )
-    parser.add_argument("--csv", type=Path, help="Write summarized benchmark rows to CSV.")
+    parser.add_argument(
+        "--robust-tolerance-sweep",
+        action="store_true",
+        help="Sweep requested robust tolerances and inner oracle tolerances together.",
+    )
+    parser.add_argument(
+        "--workload-size",
+        type=int,
+        default=50,
+        help="Number of repeated solves for the amortization suite.",
+    )
+    parser.add_argument(
+        "--csv", type=Path, help="Write summarized benchmark rows to CSV."
+    )
     parser.add_argument("--raw-csv", type=Path, help="Write every repetition to CSV.")
     return parser.parse_args()
 
@@ -824,27 +1318,64 @@ def main() -> None:
     solver = choose_solver()
     configs = selected_configs(args.suite, args.case)
     if not configs:
-        raise SystemExit(f"no benchmark cases match suite={args.suite!r} case={args.case!r}")
+        raise SystemExit(
+            f"no benchmark cases match suite={args.suite!r} case={args.case!r}"
+        )
 
     baselines = tuple(args.baselines or BASELINES)
+    if args.suite == "amortization":
+        amortization_baselines = tuple(args.baselines or ("lazy",))
+        summaries = run_amortization_suite(
+            configs,
+            solver,
+            workload_size=args.workload_size,
+            baselines=amortization_baselines,
+        )
+        print(f"solver: {solver or 'default'}")
+        print(f"suite: {args.suite}, workload size: {args.workload_size}")
+        print_amortization_table(summaries)
+        if args.csv:
+            write_csv(args.csv, summaries)
+            print(f"wrote {args.csv}")
+        return
+
     trials: list[TrialResult] = []
     for repeat in range(args.repeat):
         for config in configs:
-            inner_tolerances = [args.inner_tolerance or config.robust_tolerance]
-            if args.tolerance_sweep:
-                inner_tolerances = [1e-3, 1e-4, 1e-5, 1e-6]
-            for inner_tolerance in inner_tolerances:
-                for baseline in baselines:
-                    trials.append(
-                        run_trial(
-                            config,
-                            solver,
-                            repeat=repeat,
-                            baseline=baseline,
-                            cut_policy=args.cut_policy,
-                            inner_tolerance=inner_tolerance,
-                        )
+            configured_tolerances = [config]
+            if args.robust_tolerance_sweep:
+                configured_tolerances = [
+                    replace(
+                        config,
+                        robust_tolerance=tolerance,
+                        solver_tolerance=min(config.solver_tolerance, 0.1 * tolerance),
                     )
+                    for tolerance in ROBUST_TOLERANCE_SWEEP
+                ]
+            for tolerance_config in configured_tolerances:
+                inner_tolerances = [
+                    args.inner_tolerance or tolerance_config.robust_tolerance
+                ]
+                if args.tolerance_sweep:
+                    inner_tolerances = [1e-3, 1e-4, 1e-5, 1e-6]
+                if args.robust_tolerance_sweep:
+                    inner_tolerances = [
+                        tolerance
+                        for tolerance in (1e-2, *ROBUST_TOLERANCE_SWEEP, 1e-8)
+                        if tolerance >= 0.1 * tolerance_config.robust_tolerance
+                    ]
+                for baseline in baselines:
+                    for inner_tolerance in inner_tolerances:
+                        trials.append(
+                            run_trial(
+                                tolerance_config,
+                                solver,
+                                repeat=repeat,
+                                baseline=baseline,
+                                cut_policy=args.cut_policy,
+                                inner_tolerance=inner_tolerance,
+                            )
+                        )
 
     summaries = summarize_trials(trials)
     print(f"solver: {solver or 'default'}")

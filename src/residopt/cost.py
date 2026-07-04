@@ -56,6 +56,20 @@ class OracleCostEstimate:
         return float(self.calls_estimate * (self.dimension**self.exponent) * log(1.0 / tol))
 
 
+def required_inner_tolerance(
+    robust_tolerance: float,
+    *,
+    safety_factor: float = 1.0,
+) -> float:
+    """Couple oracle termination to the requested robust feasibility tolerance."""
+
+    if robust_tolerance <= 0:
+        raise ValueError("robust_tolerance must be positive")
+    if safety_factor <= 0:
+        raise ValueError("safety_factor must be positive")
+    return robust_tolerance / safety_factor
+
+
 @dataclass(frozen=True)
 class StrategyDecision:
     """Result of the partial-compilation strategy rule."""

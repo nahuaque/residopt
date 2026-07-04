@@ -8,7 +8,7 @@ from .atoms import (
 )
 from .certificates import CertificateLabel, ResidualCertificate, Strategy, compose_labels
 from .compiler import CompiledModel, ResidualCompiler
-from .cost import CostEstimate, OracleCostEstimate, StrategyDecision
+from .cost import CostEstimate, OracleCostEstimate, StrategyDecision, required_inner_tolerance
 
 __all__ = [
     "BudgetSupportAtom",
@@ -24,4 +24,5 @@ __all__ = [
     "Strategy",
     "StrategyDecision",
     "compose_labels",
+    "required_inner_tolerance",
 ]

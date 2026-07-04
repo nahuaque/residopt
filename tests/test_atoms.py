@@ -13,6 +13,7 @@ from residopt import (
     ResidualCompiler,
     Strategy,
     compose_labels,
+    required_inner_tolerance,
 )
 
 
@@ -125,6 +126,14 @@ class ResidualAtomTests(unittest.TestCase):
             compose_labels([CertificateLabel.EXACT, CertificateLabel.RELAXATION]),
             CertificateLabel.RELAXATION,
         )
+
+    def test_required_inner_tolerance_tracks_robust_tolerance(self) -> None:
+        self.assertEqual(required_inner_tolerance(1e-5), 1e-5)
+        self.assertAlmostEqual(
+            required_inner_tolerance(1e-5, safety_factor=10.0), 1e-6
+        )
+        with self.assertRaisesRegex(ValueError, "robust_tolerance"):
+            required_inner_tolerance(0.0)
 
 
 if __name__ == "__main__":
