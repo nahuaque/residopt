@@ -1,0 +1,27 @@
+"""Residual compilation prototype for robust optimization."""
+
+from .atoms import (
+    BudgetSupportAtom,
+    CompiledAtom,
+    EllipsoidSupportAtom,
+    QuadraticEllipsoidAtom,
+)
+from .certificates import CertificateLabel, ResidualCertificate, Strategy, compose_labels
+from .compiler import CompiledModel, ResidualCompiler
+from .cost import CostEstimate, OracleCostEstimate, StrategyDecision
+
+__all__ = [
+    "BudgetSupportAtom",
+    "CertificateLabel",
+    "CompiledAtom",
+    "CompiledModel",
+    "CostEstimate",
+    "EllipsoidSupportAtom",
+    "OracleCostEstimate",
+    "QuadraticEllipsoidAtom",
+    "ResidualCertificate",
+    "ResidualCompiler",
+    "Strategy",
+    "StrategyDecision",
+    "compose_labels",
+]

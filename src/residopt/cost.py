@@ -1,0 +1,107 @@
+"""Simple cost accounting for compile-or-oracle decisions."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from math import log
+
+from .certificates import CertificateLabel, Strategy
+
+
+@dataclass(frozen=True)
+class CostEstimate:
+    """Approximate emitted cone-model size."""
+
+    linear_equalities: int = 0
+    linear_inequalities: int = 0
+    soc_cones: tuple[int, ...] = ()
+    psd_blocks: tuple[int, ...] = ()
+    exp_cones: int = 0
+
+    @property
+    def cone_score(self) -> float:
+        linear_score = self.linear_equalities + self.linear_inequalities
+        soc_score = sum(dim * dim for dim in self.soc_cones)
+        psd_score = sum(dim**3 for dim in self.psd_blocks)
+        exp_score = 25 * self.exp_cones
+        return float(linear_score + soc_score + psd_score + exp_score)
+
+    def describe(self) -> str:
+        parts: list[str] = []
+        if self.linear_equalities:
+            parts.append(f"{self.linear_equalities} linear equalities")
+        if self.linear_inequalities:
+            parts.append(f"{self.linear_inequalities} linear inequalities")
+        if self.soc_cones:
+            parts.append(f"SOC blocks {list(self.soc_cones)}")
+        if self.psd_blocks:
+            parts.append(f"PSD blocks {list(self.psd_blocks)}")
+        if self.exp_cones:
+            parts.append(f"{self.exp_cones} exponential cones")
+        return ", ".join(parts) if parts else "no emitted cone constraints"
+
+
+@dataclass(frozen=True)
+class OracleCostEstimate:
+    """Modeled cost for a pessimizing oracle layer."""
+
+    dimension: int
+    calls_estimate: int = 10
+    exponent: float = 2.5
+    tolerance: float = 1e-3
+
+    @property
+    def score(self) -> float:
+        tol = max(min(self.tolerance, 0.5), 1e-12)
+        return float(self.calls_estimate * (self.dimension**self.exponent) * log(1.0 / tol))
+
+
+@dataclass(frozen=True)
+class StrategyDecision:
+    """Result of the partial-compilation strategy rule."""
+
+    strategy: Strategy
+    reason: str
+    cone_score: float
+    oracle_score: float | None
+
+
+def choose_strategy(
+    *,
+    label: CertificateLabel,
+    cost: CostEstimate,
+    oracle_cost: OracleCostEstimate | None,
+    acceptable_labels: frozenset[CertificateLabel],
+    max_cone_score: float | None = None,
+) -> StrategyDecision:
+    """Choose whether a matched residual should be compiled or left to an oracle."""
+
+    cone_score = cost.cone_score
+    oracle_score = oracle_cost.score if oracle_cost else None
+    if label not in acceptable_labels:
+        return StrategyDecision(
+            Strategy.ORACLE,
+            f"label {label.value!r} is outside the accepted certificate set",
+            cone_score,
+            oracle_score,
+        )
+    if max_cone_score is not None and cone_score > max_cone_score:
+        return StrategyDecision(
+            Strategy.ORACLE,
+            f"cone score {cone_score:.1f} exceeds configured maximum {max_cone_score:.1f}",
+            cone_score,
+            oracle_score,
+        )
+    if oracle_score is not None and cone_score > oracle_score:
+        return StrategyDecision(
+            Strategy.ORACLE,
+            f"cone score {cone_score:.1f} exceeds modeled oracle score {oracle_score:.1f}",
+            cone_score,
+            oracle_score,
+        )
+    return StrategyDecision(
+        Strategy.COMPILE,
+        f"compiled with cone score {cone_score:.1f}",
+        cone_score,
+        oracle_score,
+    )
