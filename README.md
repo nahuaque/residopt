@@ -6,6 +6,23 @@ atoms into solver-facing CVXPY models.
 
 Paper: [Residual Compilation (Zenodo PDF)](https://zenodo.org/records/21197063/files/ResidualCompilation.pdf?download=1)
 
+What this is
+------------
+
+Robust optimization is about making decisions that still work when inputs are
+uncertain. `residopt` is a prototype compiler for those models: it recognizes
+common uncertainty constraints and turns them into solver-ready convex
+constraints when that is worthwhile, or leaves them behind a checking oracle
+when direct compilation would be too expensive.
+
+The novelty is the decision layer. Existing tools often either reformulate a
+known robust constraint or solve it with an oracle; `residopt` treats that
+choice as something the compiler can reason about per constraint, with explicit
+certificates and benchmark-derived cost signals. The underlying theory comes
+from seeing these uncertainty rewrites as residual operations, but the practical
+goal is simple: preserve correctness while choosing the faster strategy for the
+instance at hand.
+
 Implemented templates:
 
 - Ellipsoidal linear support constraints as exact SOCP certificates.
