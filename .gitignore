@@ -12,5 +12,7 @@ docs/*
 __pycache__/
 *.pyc
 *.egg-info/
+build/
+dist/
 .ruff_cache/
 tmp/
