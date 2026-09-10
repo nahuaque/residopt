@@ -8,6 +8,7 @@ docs/*
 !docs/**/*.bib
 !docs/**/*.md
 !docs/**/*.csv
+!docs/hybrid_benchmark_summary.json
 .venv/
 __pycache__/
 *.pyc

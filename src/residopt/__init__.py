@@ -1,10 +1,12 @@
 """Residual compilation prototype for robust optimization."""
 
 from .atoms import (
+    AtomDescription,
     BudgetSupportAtom,
     CompiledAtom,
     EllipsoidSupportAtom,
     QuadraticEllipsoidAtom,
+    RobustAtom,
 )
 from .certificates import (
     CertificateLabel,
@@ -12,28 +14,48 @@ from .certificates import (
     Strategy,
     compose_labels,
 )
-from .compiler import CompiledModel, ResidualCompiler, ScreenedAtom
+from .compiler import (
+    CompiledModel,
+    ResidualCheck,
+    ResidualCompiler,
+    RobustSolveError,
+    ScreenedAtom,
+    SolveReport,
+)
 from .cost import (
     CostEstimate,
     OracleCostEstimate,
     StrategyDecision,
+    StrategyContext,
     required_inner_tolerance,
 )
+from .oracles import OracleResult
+from .diagnostics import CompilationTiming, OracleStats, SolveTiming
 
 __all__ = [
+    "AtomDescription",
     "BudgetSupportAtom",
     "CertificateLabel",
     "CompiledAtom",
     "CompiledModel",
+    "CompilationTiming",
     "CostEstimate",
     "EllipsoidSupportAtom",
     "OracleCostEstimate",
+    "OracleResult",
+    "OracleStats",
     "QuadraticEllipsoidAtom",
     "ResidualCertificate",
     "ResidualCompiler",
+    "ResidualCheck",
+    "RobustAtom",
+    "RobustSolveError",
     "ScreenedAtom",
+    "SolveReport",
+    "SolveTiming",
     "Strategy",
     "StrategyDecision",
+    "StrategyContext",
     "compose_labels",
     "required_inner_tolerance",
 ]

@@ -15,6 +15,7 @@ import cvxpy as cp
 import numpy as np
 
 from residopt import QuadraticEllipsoidAtom, ResidualCompiler
+from residopt.oracles import quadratic_ball_maximum
 
 
 @dataclass(frozen=True)
@@ -123,6 +124,7 @@ class TrialResult:
     compiled_active_count: int
     baseline_active_count: int
     baseline_final_feasible: bool
+    compiled_final_feasible: bool
 
 
 @dataclass(frozen=True)
@@ -181,6 +183,7 @@ class SummaryResult:
     compiled_active_fraction: float
     baseline_active_fraction: float
     baseline_final_feasible_rate: float
+    compiled_final_feasible_rate: float
 
 
 @dataclass(frozen=True)
@@ -318,67 +321,10 @@ def trust_region_max(
     tolerance: float,
     max_iters: int = 100,
 ) -> OracleResult:
-    eigenvalues, eigenvectors = np.linalg.eigh(H)
-    top = float(eigenvalues[-1])
-    coefficients = eigenvectors.T @ s
-
-    if np.linalg.norm(s) <= tolerance:
-        point = rho * eigenvectors[:, -1]
-        value = 0.5 * float(point @ H @ point)
-        return OracleResult(value=value, point=point, iterations=0)
-
-    low = top + max(1e-10, tolerance)
-    denominators = low - eigenvalues
-    candidate = eigenvectors @ (coefficients / denominators)
-    if np.linalg.norm(candidate) < rho:
-        point = hard_case_point(eigenvalues, eigenvectors, coefficients, rho, top)
-        value = float(s @ point + 0.5 * point @ H @ point)
-        return OracleResult(value=value, point=point, iterations=0)
-
-    high = max(low * 2.0, top + 1.0)
-    iterations = 0
-    while True:
-        denominators = high - eigenvalues
-        candidate = eigenvectors @ (coefficients / denominators)
-        iterations += 1
-        if np.linalg.norm(candidate) <= rho or iterations >= max_iters:
-            break
-        high = top + 2.0 * (high - top)
-
-    point = candidate
-    for _ in range(max_iters):
-        mid = 0.5 * (low + high)
-        denominators = mid - eigenvalues
-        candidate = eigenvectors @ (coefficients / denominators)
-        iterations += 1
-        if np.linalg.norm(candidate) > rho:
-            low = mid
-        else:
-            high = mid
-            point = candidate
-        if abs(np.linalg.norm(candidate) - rho) <= tolerance:
-            point = candidate
-            break
-
-    value = float(s @ point + 0.5 * point @ H @ point)
-    return OracleResult(value=value, point=point, iterations=iterations)
-
-
-def hard_case_point(
-    eigenvalues: np.ndarray,
-    eigenvectors: np.ndarray,
-    coefficients: np.ndarray,
-    rho: float,
-    top: float,
-) -> np.ndarray:
-    y = np.zeros_like(coefficients)
-    mask = top - eigenvalues > 1e-10
-    y[mask] = coefficients[mask] / (top - eigenvalues[mask])
-    norm_y = float(np.linalg.norm(y))
-    if norm_y >= rho:
-        return eigenvectors @ (rho * y / norm_y)
-    y[-1] = np.sqrt(max(0.0, rho**2 - norm_y**2))
-    return eigenvectors @ y
+    result = quadratic_ball_maximum(
+        rho**2 * H, rho * s, tolerance=tolerance, max_iters=max_iters
+    )
+    return OracleResult(result.upper_bound, rho * result.point, result.iterations)
 
 
 def atom_residual_and_point(
@@ -386,11 +332,8 @@ def atom_residual_and_point(
     x_value: np.ndarray,
     tolerance: float,
 ) -> tuple[float, np.ndarray, int]:
-    s_value = atom.S @ x_value + atom.s0
-    gamma_value = float(atom.g @ x_value + atom.h)
-    r_value = float(atom.r @ x_value + atom.r0)
-    oracle = trust_region_max(atom.H, s_value, atom.rho, tolerance=tolerance)
-    return r_value + oracle.value - gamma_value, oracle.point, oracle.iterations
+    result = atom.oracle(x_value, tolerance=tolerance)
+    return result.upper_bound, result.point, result.iterations
 
 
 def build_instance(config: BenchmarkConfig) -> QuadraticInstance:
@@ -567,9 +510,11 @@ def run_compiled(
         atoms=instance.atoms,
         base_constraints=base_constraints,
     )
+    if not compiled.is_fully_compiled:
+        raise RuntimeError("compiled benchmark requires all atoms to be compiled")
     build_seconds = time.perf_counter() - build_start
     solve_start = time.perf_counter()
-    value = compiled.solve(
+    value = compiled.solve_master(
         solver=solver, **solve_kwargs(solver, config.solver_tolerance)
     )
     solve_wall_seconds = time.perf_counter() - solve_start
@@ -830,6 +775,8 @@ def run_trial(
         compiled_active_count=compiled_diag.active_count,
         baseline_active_count=cutting_diag.active_count,
         baseline_final_feasible=cutting_diag.max_residual <= config.robust_tolerance,
+        compiled_final_feasible=compiled.status in {cp.OPTIMAL, cp.OPTIMAL_INACCURATE}
+        and compiled_diag.max_residual <= config.robust_tolerance,
     )
 
 
@@ -977,6 +924,9 @@ def summarize_trials(trials: list[TrialResult]) -> list[SummaryResult]:
                 baseline_active_fraction=median(
                     trial.baseline_active_count / trial.m for trial in group
                 ),
+                compiled_final_feasible_rate=statistics.fmean(
+                    trial.compiled_final_feasible for trial in group
+                ),
                 baseline_final_feasible_rate=statistics.fmean(
                     trial.baseline_final_feasible for trial in group
                 ),
@@ -1103,6 +1053,8 @@ def run_compiled_amortization(
         atoms=instance.atoms,
         base_constraints=base_constraints,
     )
+    if not compiled.is_fully_compiled:
+        raise RuntimeError("compiled benchmark requires all atoms to be compiled")
     build_seconds = time.perf_counter() - build_start
 
     solve_wall_times: list[float] = []
@@ -1111,7 +1063,9 @@ def run_compiled_amortization(
     for y_value in y_values:
         y_param.value = y_value
         solve_start = time.perf_counter()
-        compiled.solve(solver=solver, **solve_kwargs(solver, config.solver_tolerance))
+        compiled.solve_master(
+            solver=solver, **solve_kwargs(solver, config.solver_tolerance)
+        )
         solve_wall_times.append(time.perf_counter() - solve_start)
         solver_seconds += solver_core_seconds(compiled.problem)
         if x.value is None:

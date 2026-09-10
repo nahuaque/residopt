@@ -8,7 +8,9 @@ import numpy as np
 from residopt import EllipsoidSupportAtom, ResidualCompiler
 
 
-def build_instance(seed: int = 7) -> tuple[cp.Variable, cp.Expression, list[object], list[object]]:
+def build_instance(
+    seed: int = 7,
+) -> tuple[cp.Variable, cp.Expression, list[object], list[object]]:
     rng = np.random.default_rng(seed)
     n = 10
     p = 3

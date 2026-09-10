@@ -1,14 +1,21 @@
-"""Residual compiler for CVXPY master problems."""
+"""Residual compilation and verified master/oracle solves."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Any, Iterable
+from dataclasses import dataclass, field, replace
+from contextlib import contextmanager
+from time import perf_counter
+from typing import Any, Callable, Iterable, NoReturn
 
 import cvxpy as cp
+import numpy as np
 
+from .atoms import AtomDescription, RobustAtom
 from .certificates import CertificateLabel, ResidualCertificate, Strategy
-from .cost import StrategyDecision, choose_strategy
+from .cost import StrategyContext, StrategyDecision, choose_strategy
+from .diagnostics import CompilationTiming, OracleStats, SolveTiming
+from .oracles import OracleResult
+from .validation import nonnegative_scalar, positive_integer, positive_scalar
 
 
 @dataclass(frozen=True)
@@ -22,17 +29,64 @@ class ScreenedAtom:
     selected_for_compilation: bool
 
 
+@dataclass(frozen=True)
+class ResidualCheck:
+    atom_id: str
+    residual: float
+    upper_bound: float
+
+
+@dataclass(frozen=True)
+class SolveReport:
+    """Snapshot of the last robust solve, distinct from CVXPY's master status."""
+
+    status: str
+    master_status: str | None
+    objective: float | None
+    rounds: int
+    cuts_added: int
+    robust_tolerance: float
+    checks: tuple[ResidualCheck, ...] = ()
+    recovered_atoms: tuple[str, ...] = ()
+    timing: SolveTiming = field(default_factory=SolveTiming)
+    oracle_stats: tuple[OracleStats, ...] = ()
+
+    @property
+    def robust_feasible(self) -> bool:
+        return self.status == "verified"
+
+    @property
+    def max_residual(self) -> float | None:
+        return max((check.upper_bound for check in self.checks), default=None)
+
+
+class RobustSolveError(RuntimeError):
+    """The master/oracle loop could not verify a robust solution."""
+
+    def __init__(self, message: str, report: SolveReport) -> None:
+        super().__init__(message)
+        self.report = report
+
+
 @dataclass
 class CompiledModel:
-    """A compiled CVXPY problem plus certificate audit trail."""
+    """A CVXPY master, original atoms, and separate rewrite/solve audit trails."""
 
     problem: cp.Problem
     constraints: list[Any]
     certificates: list[ResidualCertificate]
     decisions: list[StrategyDecision]
     variables: dict[str, cp.Variable]
-    oracle_atoms: list[Any]
+    oracle_atoms: list[RobustAtom]
     screened_atoms: list[ScreenedAtom] = field(default_factory=list)
+    atoms: tuple[RobustAtom, ...] = ()
+    x: cp.Variable | None = None
+    screening_status: str | None = None
+    _recovery_plans: tuple[AtomDescription, ...] = field(default=(), repr=False)
+    solve_report: SolveReport | None = field(default=None, init=False)
+    compilation_timing: CompilationTiming = field(
+        default_factory=CompilationTiming, init=False
+    )
 
     @property
     def is_fully_compiled(self) -> bool:
@@ -40,7 +94,16 @@ class CompiledModel:
 
     @property
     def exact_certificates(self) -> bool:
-        return all(certificate.is_exact for certificate in self.certificates)
+        """Whether every atom was emitted exactly for the original model.
+
+        This describes the formulation, not the feasibility of a solution.
+        """
+        return self.is_fully_compiled and all(
+            certificate.is_exact
+            and certificate.certified_model == "original"
+            and certificate.strategy is Strategy.COMPILE
+            for certificate in self.certificates
+        )
 
     @property
     def screened_active_count(self) -> int:
@@ -50,79 +113,508 @@ class CompiledModel:
     def screened_violated_count(self) -> int:
         return sum(screened.violated for screened in self.screened_atoms)
 
-    def solve(self, **kwargs: Any) -> float:
+    def solve_master(self, **kwargs: Any) -> float:
+        """Solve only the current master, with no claim of robust feasibility.
+
+        Preserves CVXPY's ordinary status and return-value behavior. Useful for
+        timing or deliberately working with an incomplete relaxation.
+        """
+        self.solve_report = None
         return float(self.problem.solve(**kwargs))
+
+    def _recover_unbounded_master(self) -> tuple[str, ...]:
+        """Install eligible exact counterparts, committing only a complete plan.
+
+        The compiler captures these descriptions only when the label policy and
+        explicit cone-size cap permit compilation. Recovery cannot expand that
+        eligibility, introduce envelopes, or add artificial decision bounds.
+        """
+        atoms_by_id = {atom.atom_id: atom for atom in self.oracle_atoms}
+        constraints = list(self.constraints)
+        variables = dict(self.variables)
+        recovered = []
+        for description in self._recovery_plans:
+            atom_id = description.certificate.atom_id
+            if atom_id not in atoms_by_id:
+                continue
+            compiled = atoms_by_id[atom_id].compile(self.x)
+            if (
+                compiled.certificate != description.certificate
+                or compiled.cost != description.cost
+                or compiled.oracle_cost != description.oracle_cost
+            ):
+                raise ValueError(
+                    "recovery compilation must match its original description"
+                )
+            if variables.keys() & compiled.variables.keys():
+                raise ValueError("auxiliary variable names must be unique")
+            constraints.extend(compiled.constraints)
+            variables.update(compiled.variables)
+            recovered.append(atom_id)
+
+        if not recovered:
+            return ()
+        recovered_ids = set(recovered)
+        problem = cp.Problem(self.problem.objective, constraints)
+        certificates = []
+        decisions = []
+        for certificate, decision in zip(
+            self.certificates, self.decisions, strict=True
+        ):
+            if certificate.atom_id in recovered_ids:
+                reason = (
+                    "compiled an exact counterpart to recover an unbounded master; "
+                    f"initial decision: {decision.reason}"
+                )
+                certificate = certificate.with_strategy(Strategy.COMPILE, reason)
+                decision = replace(decision, strategy=Strategy.COMPILE, reason=reason)
+            certificates.append(certificate)
+            decisions.append(decision)
+
+        self.problem = problem
+        self.constraints = constraints
+        self.variables = variables
+        self.certificates = certificates
+        self.decisions = decisions
+        self.oracle_atoms = [
+            atom for atom in self.oracle_atoms if atom.atom_id not in recovered_ids
+        ]
+        self._recovery_plans = ()
+        return tuple(recovered)
+
+    def solve(
+        self,
+        *,
+        robust_tolerance: float = 1e-5,
+        oracle_tolerance: float | None = None,
+        max_rounds: int = 100,
+        recover_unbounded: bool = True,
+        **kwargs: Any,
+    ) -> float:
+        """Solve, add violated oracle cuts, and verify every original atom.
+
+        Returns the objective only after verification. Failure, including an
+        unbounded master or exhausted iteration budget, raises RobustSolveError.
+        An unbounded master is retried after compiling eligible deferred exact
+        atoms, subject to the compiler's label policy and cone-size cap. Set
+        recover_unbounded=False to disable this fallback. Each solve attempt,
+        including an unbounded attempt, counts toward max_rounds.
+        """
+        self.solve_report = None
+        robust_tolerance = positive_scalar(robust_tolerance, "robust_tolerance")
+        max_rounds = positive_integer(max_rounds, "max_rounds")
+        if not isinstance(recover_unbounded, bool):
+            raise ValueError("recover_unbounded must be a boolean")
+        inner = (
+            robust_tolerance * 0.1
+            if oracle_tolerance is None
+            else positive_scalar(oracle_tolerance, "oracle_tolerance")
+        )
+        if inner > robust_tolerance:
+            raise ValueError("oracle_tolerance must not exceed robust_tolerance")
+        if self.x is None or len(self.atoms) != len(self.certificates):
+            raise ValueError(
+                "verified solve requires the original atoms and decision variable; use ResidualCompiler"
+            )
+        oracle_ids = {atom.atom_id for atom in self.oracle_atoms}
+        cuts_added = 0
+        checks: list[ResidualCheck] = []
+        objective: float | None = None
+        recovered_atoms: tuple[str, ...] = ()
+        solve_started = perf_counter()
+        phases = dict.fromkeys(
+            (
+                "master_solve_seconds",
+                "oracle_seconds",
+                "cut_build_seconds",
+                "recovery_seconds",
+                "constraint_check_seconds",
+            ),
+            0.0,
+        )
+        solver_core_seconds: float | None = 0.0
+        final_verification_seconds = 0.0
+        calls = dict.fromkeys((atom.atom_id for atom in self.atoms), 0)
+        iterations = dict(calls)
+        oracle_times = dict.fromkeys(calls, 0.0)
+
+        @contextmanager
+        def measure(phase: str):
+            started = perf_counter()
+            try:
+                yield
+            finally:
+                phases[phase] += perf_counter() - started
+
+        def report(status: str, round_number: int) -> SolveReport:
+            self.solve_report = SolveReport(
+                status,
+                self.problem.status,
+                objective,
+                round_number,
+                cuts_added,
+                robust_tolerance,
+                tuple(checks),
+                recovered_atoms,
+                timing=SolveTiming(
+                    total_seconds=perf_counter() - solve_started,
+                    solver_core_seconds=solver_core_seconds,
+                    final_verification_seconds=final_verification_seconds,
+                    **phases,
+                ),
+                oracle_stats=tuple(
+                    OracleStats(
+                        atom_id,
+                        calls[atom_id],
+                        iterations[atom_id],
+                        oracle_times[atom_id],
+                    )
+                    for atom_id in calls
+                ),
+            )
+            return self.solve_report
+
+        def fail(status: str, message: str, round_number: int) -> NoReturn:
+            raise RobustSolveError(message, report(status, round_number))
+
+        def evaluate(atom: RobustAtom, tolerance: float) -> OracleResult:
+            started = perf_counter()
+            calls[atom.atom_id] += 1
+            try:
+                result = atom.oracle(self.x.value, tolerance=tolerance)
+                if not isinstance(result, OracleResult):
+                    raise TypeError(
+                        "oracle() must return an OracleResult with finite residual bounds"
+                    )
+                iterations[atom.atom_id] += result.iterations
+                return result
+            finally:
+                elapsed = perf_counter() - started
+                oracle_times[atom.atom_id] += elapsed
+                phases["oracle_seconds"] += elapsed
+
+        for round_number in range(1, max_rounds + 1):
+            checks = []
+            objective = None
+            round_oracle_start = phases["oracle_seconds"]
+            try:
+                with measure("master_solve_seconds"):
+                    value = self.problem.solve(**kwargs)
+            except cp.error.SolverError as exc:
+                solver_core_seconds = None
+                fail("solver_error", str(exc), round_number)
+            core = getattr(self.problem.solver_stats, "solve_time", None)
+            if core is None or not np.isfinite(core) or core < 0:
+                solver_core_seconds = None
+            elif solver_core_seconds is not None:
+                solver_core_seconds += float(core)
+            if (
+                self.problem.status in {cp.UNBOUNDED, cp.UNBOUNDED_INACCURATE}
+                and recover_unbounded
+                and self._recovery_plans
+            ):
+                if round_number == max_rounds:
+                    fail(
+                        "iteration_limit",
+                        f"max_rounds={max_rounds} leaves no solve attempt for unbounded-master recovery",
+                        round_number,
+                    )
+                try:
+                    with measure("recovery_seconds"):
+                        recovered = self._recover_unbounded_master()
+                except (TypeError, ValueError, RuntimeError) as exc:
+                    fail(
+                        "recovery_error",
+                        f"unbounded-master recovery: {exc}",
+                        round_number,
+                    )
+                if recovered:
+                    recovered_atoms += recovered
+                    oracle_ids = {atom.atom_id for atom in self.oracle_atoms}
+                    continue
+            if self.problem.status not in {cp.OPTIMAL, cp.OPTIMAL_INACCURATE}:
+                fail(
+                    f"master_{self.problem.status}",
+                    f"master status {self.problem.status!r}; robust feasibility was not verified. "
+                    "For an unbounded master, recovery may be disabled, exhausted, or excluded by "
+                    "the label policy or cone-size cap. An incomplete master's unboundedness "
+                    "does not establish that the robust problem is unbounded.",
+                    round_number,
+                )
+            objective = float(value)
+            if (
+                not np.isfinite(objective)
+                or self.x.value is None
+                or not np.all(np.isfinite(self.x.value))
+            ):
+                fail(
+                    "invalid_solution",
+                    "master did not return a finite objective and decision value",
+                    round_number,
+                )
+            new_cuts: list[Any] = []
+            for atom in self.atoms:
+                try:
+                    tolerance = inner
+                    result = evaluate(atom, tolerance)
+                    # Refine an ambiguous oracle result rather than using a
+                    # lower bound to declare convergence.
+                    for _ in range(3):
+                        if not (
+                            result.residual <= robust_tolerance < result.upper_bound
+                        ):
+                            break
+                        tolerance *= 0.01
+                        result = evaluate(atom, tolerance)
+                    checks.append(
+                        ResidualCheck(atom.atom_id, result.residual, result.upper_bound)
+                    )
+                    if result.upper_bound > robust_tolerance:
+                        if (
+                            atom.atom_id not in oracle_ids
+                            or result.residual <= robust_tolerance
+                        ):
+                            fail(
+                                "verification_failed",
+                                f"atom {atom.atom_id!r} could not be verified at tolerance {robust_tolerance:g}",
+                                round_number,
+                            )
+                        with measure("cut_build_seconds"):
+                            new_cuts.append(atom.scenario_cut(self.x, result.point))
+                except RobustSolveError:
+                    raise
+                except (
+                    TypeError,
+                    ValueError,
+                    RuntimeError,
+                    np.linalg.LinAlgError,
+                ) as exc:
+                    fail(
+                        "oracle_error",
+                        f"oracle for {atom.atom_id!r}: {exc}",
+                        round_number,
+                    )
+            if not new_cuts:
+                # Check the master constraints too: an inaccurate solver must
+                # not certify a point that violates a non-robust base constraint.
+                try:
+                    with measure("constraint_check_seconds"):
+                        violations = [
+                            np.asarray(constraint.violation(), dtype=float)
+                            for constraint in self.constraints
+                        ]
+                        valid = all(
+                            np.all(np.isfinite(v)) and np.all(v <= robust_tolerance)
+                            for v in violations
+                        )
+                except ValueError:
+                    valid = False
+                final_verification_seconds = (
+                    phases["oracle_seconds"]
+                    - round_oracle_start
+                    + phases["constraint_check_seconds"]
+                )
+                if not valid:
+                    fail(
+                        "verification_failed",
+                        "master constraint violation exceeds robust_tolerance",
+                        round_number,
+                    )
+                report("verified", round_number)
+                return objective
+            if round_number < max_rounds:
+                with measure("cut_build_seconds"):
+                    self.constraints.extend(new_cuts)
+                    cuts_added += len(new_cuts)
+                    self.problem = cp.Problem(self.problem.objective, self.constraints)
+        fail(
+            "iteration_limit",
+            f"robust solve reached max_rounds={max_rounds} without verification",
+            max_rounds,
+        )
+
+
+StrategySelector = Callable[[AtomDescription, StrategyContext], StrategyDecision]
 
 
 class ResidualCompiler:
-    """Compile robust atom templates into a CVXPY master problem."""
+    """Plan robust atoms before emitting selected CVXPY constraints."""
 
     def __init__(
         self,
         *,
         acceptable_labels: Iterable[CertificateLabel] | None = None,
         max_cone_score: float | None = None,
+        strategy_selector: StrategySelector | None = None,
+        expected_resolves: int = 1,
     ) -> None:
         if acceptable_labels is None:
             acceptable_labels = (
                 CertificateLabel.EXACT,
                 CertificateLabel.UPPER_ENVELOPE,
-                CertificateLabel.RELAXATION,
             )
         self.acceptable_labels = frozenset(acceptable_labels)
-        self.max_cone_score = max_cone_score
+        self.max_cone_score = (
+            None
+            if max_cone_score is None
+            else nonnegative_scalar(max_cone_score, "max_cone_score")
+        )
+        self.strategy_selector = strategy_selector
+        self.expected_resolves = positive_integer(
+            expected_resolves, "expected_resolves"
+        )
+
+    def _choose(
+        self, description: AtomDescription, context: StrategyContext
+    ) -> StrategyDecision:
+        decision = choose_strategy(
+            label=description.certificate.label,
+            cost=description.cost,
+            oracle_cost=description.oracle_cost,
+            acceptable_labels=self.acceptable_labels,
+            max_cone_score=self.max_cone_score,
+        )
+        # A custom performance policy cannot override the configured soundness
+        # labels or explicit cone-size cap.
+        allowed = description.certificate.label in self.acceptable_labels and (
+            self.max_cone_score is None
+            or description.cost.cone_score <= self.max_cone_score
+        )
+        if allowed and self.strategy_selector is not None:
+            decision = self.strategy_selector(description, context)
+            if not isinstance(decision, StrategyDecision) or not isinstance(
+                decision.strategy, Strategy
+            ):
+                raise TypeError("strategy_selector must return a StrategyDecision")
+        return decision
+
+    def _prepare(
+        self, x: cp.Variable, atoms: Iterable[RobustAtom]
+    ) -> tuple[list[RobustAtom], list[AtomDescription]]:
+        if not isinstance(x, cp.Variable) or x.ndim != 1 or not x.is_real():
+            raise ValueError("x must be a real one-dimensional CVXPY Variable")
+        atom_list = list(atoms)
+        seen: set[str] = set()
+        descriptions = []
+        for atom in atom_list:
+            for method in (
+                "validate_x",
+                "describe",
+                "compile",
+                "oracle",
+                "scenario_cut",
+            ):
+                if not callable(getattr(atom, method, None)):
+                    raise TypeError(f"atom must implement {method}()")
+            atom.validate_x(x)
+            if atom.atom_id in seen:
+                raise ValueError(f"duplicate atom_id {atom.atom_id!r}")
+            seen.add(atom.atom_id)
+            description = atom.describe()
+            if not isinstance(description, AtomDescription):
+                raise TypeError("describe() must return an AtomDescription")
+            if description.certificate.atom_id != atom.atom_id:
+                raise ValueError("certificate atom_id must match its atom")
+            descriptions.append(description)
+        return atom_list, descriptions
+
+    def _assemble(
+        self,
+        *,
+        objective: cp.Expression,
+        x: cp.Variable,
+        atoms: list[RobustAtom],
+        descriptions: list[AtomDescription],
+        base_constraints: list[Any],
+        minimize: bool,
+        decisions: list[StrategyDecision],
+        screened_atoms: list[ScreenedAtom] | None = None,
+        screening_status: str | None = None,
+    ) -> CompiledModel:
+        constraints = list(base_constraints)
+        variables = {x.name(): x}
+        certificates = []
+        oracle_atoms = []
+        recovery_plans = []
+        for atom, description, decision in zip(
+            atoms, descriptions, decisions, strict=True
+        ):
+            if decision.strategy is Strategy.COMPILE:
+                compiled = atom.compile(x)
+                if (
+                    compiled.certificate != description.certificate
+                    or compiled.cost != description.cost
+                ):
+                    raise ValueError("compiled atom must match its description")
+                if variables.keys() & compiled.variables.keys():
+                    raise ValueError("auxiliary variable names must be unique")
+                constraints.extend(compiled.constraints)
+                variables.update(compiled.variables)
+            else:
+                oracle_atoms.append(atom)
+                if (
+                    description.certificate.label is CertificateLabel.EXACT
+                    and description.certificate.certified_model == "original"
+                    and CertificateLabel.EXACT in self.acceptable_labels
+                    and (
+                        self.max_cone_score is None
+                        or description.cost.cone_score <= self.max_cone_score
+                    )
+                ):
+                    recovery_plans.append(description)
+            certificates.append(
+                description.certificate.with_strategy(
+                    decision.strategy, decision.reason
+                )
+            )
+        sense = cp.Minimize(objective) if minimize else cp.Maximize(objective)
+        return CompiledModel(
+            cp.Problem(sense, constraints),
+            constraints,
+            certificates,
+            decisions,
+            variables,
+            oracle_atoms,
+            screened_atoms or [],
+            tuple(atoms),
+            x,
+            screening_status=screening_status,
+            _recovery_plans=tuple(recovery_plans),
+        )
 
     def compile_problem(
         self,
         *,
         objective: cp.Expression,
         x: cp.Variable,
-        atoms: Iterable[Any],
+        atoms: Iterable[RobustAtom],
         base_constraints: Iterable[Any] = (),
         minimize: bool = True,
     ) -> CompiledModel:
-        constraints = list(base_constraints)
-        certificates: list[ResidualCertificate] = []
-        decisions: list[StrategyDecision] = []
-        variables: dict[str, cp.Variable] = {x.name(): x}
-        oracle_atoms: list[Any] = []
-
-        for atom in atoms:
-            compiled = atom.compile(x)
-            decision = choose_strategy(
-                label=compiled.certificate.label,
-                cost=compiled.cost,
-                oracle_cost=compiled.oracle_cost,
-                acceptable_labels=self.acceptable_labels,
-                max_cone_score=self.max_cone_score,
-            )
-            decisions.append(decision)
-            if decision.strategy is Strategy.COMPILE:
-                constraints.extend(compiled.constraints)
-                variables.update(compiled.variables)
-                certificates.append(
-                    compiled.certificate.with_strategy(
-                        Strategy.COMPILE, decision.reason
-                    )
-                )
-            else:
-                oracle_atoms.append(atom)
-                certificates.append(
-                    compiled.certificate.with_strategy(Strategy.ORACLE, decision.reason)
-                )
-
-        sense = cp.Minimize(objective) if minimize else cp.Maximize(objective)
-        problem = cp.Problem(sense, constraints)
-        return CompiledModel(
-            problem, constraints, certificates, decisions, variables, oracle_atoms
+        started = perf_counter()
+        atom_list, descriptions = self._prepare(x, atoms)
+        context = StrategyContext(len(atom_list), None, self.expected_resolves)
+        decisions = [self._choose(description, context) for description in descriptions]
+        model = self._assemble(
+            objective=objective,
+            x=x,
+            atoms=atom_list,
+            descriptions=descriptions,
+            base_constraints=list(base_constraints),
+            minimize=minimize,
+            decisions=decisions,
         )
+        model.compilation_timing = CompilationTiming(
+            total_seconds=perf_counter() - started
+        )
+        return model
 
     def compile_screened_problem(
         self,
         *,
         objective: cp.Expression,
         x: cp.Variable,
-        atoms: Iterable[Any],
+        atoms: Iterable[RobustAtom],
         base_constraints: Iterable[Any] = (),
         minimize: bool = True,
         active_tolerance: float = 1e-4,
@@ -130,98 +622,100 @@ class ResidualCompiler:
         solver: str | None = None,
         solve_kwargs: dict[str, Any] | None = None,
     ) -> CompiledModel:
-        """Nominal-screen atoms, then compile only active atoms selected by cost.
-
-        The returned model is intentionally a hybrid master: compiled atoms are
-        emitted as deterministic conic constraints, while inactive or expensive
-        atoms are returned in ``oracle_atoms`` with oracle certificates.
-        """
-
-        atom_list = list(atoms)
-        base_constraints_list = list(base_constraints)
-        nominal_sense = cp.Minimize(objective) if minimize else cp.Maximize(objective)
-        nominal_problem = cp.Problem(nominal_sense, base_constraints_list)
-        nominal_problem.solve(solver=solver, **(solve_kwargs or {}))
-        if x.value is None:
-            raise RuntimeError(
-                "nominal screen did not produce a decision value for x; "
-                f"status was {nominal_problem.status!r}"
-            )
-
-        constraints = list(base_constraints_list)
-        certificates: list[ResidualCertificate] = []
-        decisions: list[StrategyDecision] = []
-        variables: dict[str, cp.Variable] = {x.name(): x}
-        oracle_atoms: list[Any] = []
-        screened_atoms: list[ScreenedAtom] = []
-        x_value = x.value
-
-        for atom in atom_list:
-            if not hasattr(atom, "residual_value"):
-                raise TypeError(
-                    f"atom {atom!r} cannot be screened because it has no residual_value method"
-                )
-            compiled = atom.compile(x)
-            residual = float(atom.residual_value(x_value))
-            active = residual >= -active_tolerance
-            violated = residual > robust_tolerance
-            if active:
-                decision = choose_strategy(
-                    label=compiled.certificate.label,
-                    cost=compiled.cost,
-                    oracle_cost=compiled.oracle_cost,
-                    acceptable_labels=self.acceptable_labels,
-                    max_cone_score=self.max_cone_score,
-                )
-            else:
-                oracle_score = (
-                    compiled.oracle_cost.score
-                    if compiled.oracle_cost is not None
-                    else None
-                )
-                decision = StrategyDecision(
-                    Strategy.ORACLE,
-                    (
-                        f"screened inactive at nominal residual {residual:.2e} "
-                        f"below active tolerance {active_tolerance:.2e}"
-                    ),
-                    compiled.cost.cone_score,
-                    oracle_score,
-                )
-
-            selected = decision.strategy is Strategy.COMPILE
-            screened_atoms.append(
-                ScreenedAtom(
-                    atom_id=compiled.certificate.atom_id,
-                    residual=residual,
-                    active=active,
-                    violated=violated,
-                    selected_for_compilation=selected,
-                )
-            )
-            decisions.append(decision)
-            if selected:
-                constraints.extend(compiled.constraints)
-                variables.update(compiled.variables)
-                certificates.append(
-                    compiled.certificate.with_strategy(
-                        Strategy.COMPILE, decision.reason
+        """Screen a nominal solution, or plan without activity if it is unbounded."""
+        started = perf_counter()
+        active_tolerance = nonnegative_scalar(active_tolerance, "active_tolerance")
+        robust_tolerance = positive_scalar(robust_tolerance, "robust_tolerance")
+        atom_list, descriptions = self._prepare(x, atoms)
+        base = list(base_constraints)
+        sense = cp.Minimize(objective) if minimize else cp.Maximize(objective)
+        nominal = cp.Problem(sense, base)
+        nominal_started = perf_counter()
+        nominal.solve(solver=solver, **(solve_kwargs or {}))
+        nominal_seconds = perf_counter() - nominal_started
+        if nominal.status in {cp.UNBOUNDED, cp.UNBOUNDED_INACCURATE}:
+            context = StrategyContext(len(atom_list), None, self.expected_resolves)
+            decisions = []
+            for description in descriptions:
+                decision = self._choose(description, context)
+                decisions.append(
+                    replace(
+                        decision,
+                        reason=f"nominal screen {nominal.status}; no activity estimate; {decision.reason}",
                     )
                 )
-            else:
-                oracle_atoms.append(atom)
-                certificates.append(
-                    compiled.certificate.with_strategy(Strategy.ORACLE, decision.reason)
-                )
-
-        sense = cp.Minimize(objective) if minimize else cp.Maximize(objective)
-        problem = cp.Problem(sense, constraints)
-        return CompiledModel(
-            problem,
-            constraints,
-            certificates,
-            decisions,
-            variables,
-            oracle_atoms,
-            screened_atoms,
+            model = self._assemble(
+                objective=objective,
+                x=x,
+                atoms=atom_list,
+                descriptions=descriptions,
+                base_constraints=base,
+                minimize=minimize,
+                decisions=decisions,
+                screening_status=nominal.status,
+            )
+            model.compilation_timing = CompilationTiming(
+                perf_counter() - started, nominal_seconds
+            )
+            return model
+        if (
+            nominal.status not in {cp.OPTIMAL, cp.OPTIMAL_INACCURATE}
+            or x.value is None
+            or not np.all(np.isfinite(x.value))
+        ):
+            raise RuntimeError(
+                f"nominal screen did not produce a finite optimal decision; status was {nominal.status!r}"
+            )
+        screening_started = perf_counter()
+        residuals = [
+            atom.oracle(x.value, tolerance=robust_tolerance * 0.1).upper_bound
+            for atom in atom_list
+        ]
+        screening_seconds = perf_counter() - screening_started
+        active = [residual >= -active_tolerance for residual in residuals]
+        context = StrategyContext(
+            len(atom_list),
+            sum(active) / len(active) if active else 0.0,
+            self.expected_resolves,
         )
+        decisions = []
+        screened = []
+        for atom, description, residual, is_active in zip(
+            atom_list, descriptions, residuals, active, strict=True
+        ):
+            if is_active:
+                decision = self._choose(description, context)
+            else:
+                decision = StrategyDecision(
+                    Strategy.ORACLE,
+                    f"screened inactive at nominal residual {residual:.2e} below active tolerance {active_tolerance:.2e}",
+                    description.cost.cone_score,
+                    description.oracle_cost.score
+                    if description.oracle_cost is not None
+                    else None,
+                )
+            decisions.append(decision)
+            screened.append(
+                ScreenedAtom(
+                    atom.atom_id,
+                    residual,
+                    is_active,
+                    residual > robust_tolerance,
+                    decision.strategy is Strategy.COMPILE,
+                )
+            )
+        model = self._assemble(
+            objective=objective,
+            x=x,
+            atoms=atom_list,
+            descriptions=descriptions,
+            base_constraints=base,
+            minimize=minimize,
+            decisions=decisions,
+            screened_atoms=screened,
+            screening_status=nominal.status,
+        )
+        model.compilation_timing = CompilationTiming(
+            perf_counter() - started, nominal_seconds, screening_seconds
+        )
+        return model

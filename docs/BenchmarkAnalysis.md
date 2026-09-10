@@ -14,6 +14,11 @@ The frozen CSV snapshot used by the paper is under
 `docs/benchmark_artifacts/README.md`. Fresh local reruns should write to
 `tmp/benchmarks/`; that directory is ignored by git.
 
+For the current public `CompiledModel.solve()` pipeline, including final
+verification and unbounded-master recovery, see [HybridBenchmark.md](HybridBenchmark.md).
+That separate benchmark records compilation/solve phases and compares cold
+and reused oracle preparation; it does not replace the frozen paper evidence.
+
 ## Executive Summary
 
 - The old quadratic activity table was confounded by a saturating generator. It
@@ -400,12 +405,25 @@ The benchmark evidence points to activity-screened partial compilation:
 6. Drop or aggregate stale cuts if warm cutting is used across repeated solves.
 7. Re-screen if the active set changes materially.
 
-This is now exposed in the prototype as `ResidualCompiler.compile_screened_problem`.
-It solves the nominal problem, records `ScreenedAtom` diagnostics, compiles
-nominally active atoms that pass the cost rule, and returns inactive or
-expensive atoms in `CompiledModel.oracle_atoms` with oracle strategy
-certificates. That is only the first API-level version of the hybrid: it does
-not yet run an outer cutting-plane loop for the oracle atoms.
+This is exposed as `ResidualCompiler.compile_screened_problem`.
+It solves the nominal problem, records `ScreenedAtom` diagnostics, and plans
+nominally active atoms before constructing their conic constraints. Inactive or
+expensive atoms remain in `CompiledModel.oracle_atoms`. `CompiledModel.solve`
+now runs the outer cutting-plane loop and verifies all original atoms, including
+quadratic atoms, before returning a robust solution. Unbounded nominal screens
+fall back to planning without an activity estimate. Unbounded masters can be
+recovered by compiling eligible deferred exact atoms within the configured
+certificate policy and cone-size cap. See the README for recovery controls and
+the separate `solve_report` contract.
+
+The frozen tables above describe the original implementation. Current benchmark
+runs time `solve_master()` and perform final verification separately. The
+quadratic benchmark now shares the library's general ellipsoid oracle and
+primal-dual stopping check, so new timings and iteration counts may differ.
+Fresh summaries include `compiled_final_feasible_rate`; the validator requires
+successful verification of both strategies and rejects missing nominal-screen
+features. Historical summaries without the new feasibility evidence are excluded
+with a warning rather than treated as verified.
 
 This is where the theory and benchmarks connect. The paper's certificate
 composition theorem is what makes the hybrid sound: mixing compiled exact atoms

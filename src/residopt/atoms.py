@@ -1,15 +1,37 @@
-"""Robust atom templates from the residual compilation paper."""
+"""Robust atom templates, inexpensive descriptions, and separation oracles."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import FrozenInstanceError, dataclass, fields
+from functools import cached_property
+from typing import Any, Protocol
 
 import cvxpy as cp
 import numpy as np
+from scipy.linalg import lu_factor, lu_solve
 
 from .certificates import CertificateLabel, ResidualCertificate
 from .cost import CostEstimate, OracleCostEstimate
+from .oracles import OracleResult, PreparedQuadraticBall
+from .validation import (
+    decision_expression,
+    decision_value,
+    finite_array,
+    finite_scalar,
+    immutable_array,
+    nonnegative_scalar,
+    positive_integer,
+    positive_scalar,
+)
+
+
+@dataclass(frozen=True)
+class AtomDescription:
+    """Certificate and costs available before constructing CVXPY constraints."""
+
+    certificate: ResidualCertificate
+    cost: CostEstimate
+    oracle_cost: OracleCostEstimate | None
 
 
 @dataclass
@@ -23,40 +45,159 @@ class CompiledAtom:
     oracle_cost: OracleCostEstimate | None
 
 
-def _as_matrix(value: Any, name: str) -> np.ndarray:
-    array = np.asarray(value, dtype=float)
-    if array.ndim != 2:
-        raise ValueError(f"{name} must be a matrix")
-    return array
+class RobustAtom(Protocol):
+    """Contract for compilation and verification against the original atom."""
+
+    atom_id: str
+
+    def validate_x(self, x: cp.Expression) -> None: ...
+    def describe(self) -> AtomDescription: ...
+    def compile(self, x: cp.Expression) -> CompiledAtom: ...
+    def oracle(self, x_value: Any, *, tolerance: float = 1e-8) -> OracleResult: ...
+    def scenario_cut(self, x: cp.Expression, point: Any) -> Any: ...
 
 
-def _as_vector(value: Any, name: str) -> np.ndarray:
-    array = np.asarray(value, dtype=float)
-    if array.ndim != 1:
-        raise ValueError(f"{name} must be a vector")
-    return array
-
-
-def _check_square(matrix: np.ndarray, name: str) -> None:
+def _ellipsoid_shape(value: Any) -> np.ndarray:
+    matrix = finite_array(value, "C", 2)
     if matrix.shape[0] != matrix.shape[1]:
-        raise ValueError(f"{name} must be square")
-
-
-def _check_nonsingular(matrix: np.ndarray, name: str) -> None:
+        raise ValueError("C must be square")
     if np.linalg.matrix_rank(matrix) != matrix.shape[0]:
-        raise ValueError(f"{name} must be nonsingular")
+        raise ValueError("C must be nonsingular")
+    return matrix
 
 
-def _affine_vector(matrix: np.ndarray, variable: cp.Expression, offset: np.ndarray) -> cp.Expression:
-    return matrix @ variable + offset
+class _AtomMethods:
+    def __setattr__(self, name: str, value: Any) -> None:
+        if (
+            self.__dict__.get("_data_frozen", False)
+            and name in self.__dataclass_fields__
+        ):
+            raise FrozenInstanceError(
+                f"atom data {name!r} is immutable; use dataclasses.replace"
+            )
+        object.__setattr__(self, name, value)
 
+    def __delattr__(self, name: str) -> None:
+        if name in self.__dataclass_fields__:
+            raise FrozenInstanceError(
+                f"atom data {name!r} is immutable; use dataclasses.replace"
+            )
+        object.__delattr__(self, name)
 
-def _affine_scalar(coefficients: np.ndarray, variable: cp.Expression, offset: float) -> cp.Expression:
-    return coefficients @ variable + float(offset)
+    def _freeze_data(self) -> None:
+        for descriptor in fields(self):
+            value = getattr(self, descriptor.name)
+            if isinstance(value, np.ndarray):
+                object.__setattr__(self, descriptor.name, immutable_array(value))
+        object.__setattr__(self, "_data_frozen", True)
+
+    def __getstate__(self) -> dict[str, Any]:
+        # Copies and serialized atoms carry source data, never prepared caches.
+        return {
+            descriptor.name: getattr(self, descriptor.name)
+            for descriptor in fields(self)
+        }
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        # NumPy restores writable arrays; reconstruct to validate and freeze them.
+        self.__init__(**state)
+
+    @cached_property
+    def _ellipsoid_factor(self) -> tuple[np.ndarray, np.ndarray]:
+        factor, pivots = lu_factor(self.C, check_finite=False)
+        return immutable_array(factor), immutable_array(pivots)
+
+    @cached_property
+    def _support_affine(self) -> np.ndarray:
+        # Solve for all columns together once. The last column is the offset.
+        return immutable_array(
+            lu_solve(
+                self._ellipsoid_factor,
+                np.column_stack((self.S, self.s0)),
+                trans=1,
+                check_finite=False,
+            )
+        )
+
+    def _validate_common(self) -> None:
+        if not isinstance(self.atom_id, str) or not self.atom_id.strip():
+            raise ValueError("atom_id must be a nonempty string")
+        self.S = finite_array(self.S, "S", 2)
+        self.s0 = finite_array(self.s0, "s0", 1)
+        self.g = finite_array(self.g, "g", 1)
+        self.h = finite_scalar(self.h, "h")
+        if (
+            self.S.shape != (self.uncertainty_dimension, len(self.g))
+            or len(self.s0) != self.uncertainty_dimension
+        ):
+            raise ValueError("S, s0, g, and uncertainty dimensions are inconsistent")
+        self.oracle_calls_estimate = positive_integer(
+            self.oracle_calls_estimate, "oracle_calls_estimate"
+        )
+        self.oracle_tolerance = positive_scalar(
+            self.oracle_tolerance, "oracle_tolerance"
+        )
+
+    def validate_x(self, x: cp.Expression) -> None:
+        decision_expression(x, len(self.g))
+
+    def residual_value(self, x_value: Any, *, tolerance: float = 1e-8) -> float:
+        """Return a numerical upper bound on the robust residual."""
+        return self.oracle(x_value, tolerance=tolerance).upper_bound
+
+    def worst_case_point(self, x_value: Any, *, tolerance: float = 1e-8) -> np.ndarray:
+        return self.oracle(x_value, tolerance=tolerance).point
+
+    def _description(
+        self,
+        cost: CostEstimate,
+        template: str,
+        output: str,
+        obligation: str,
+        **metadata: Any,
+    ) -> AtomDescription:
+        certificate = ResidualCertificate(
+            atom_id=self.atom_id,
+            label=CertificateLabel.EXACT,
+            template=template,
+            output=output,
+            exactness_obligation=obligation,
+            metadata={
+                "uncertainty_dimension": self.uncertainty_dimension,
+                "cost": cost.describe(),
+                **metadata,
+            },
+        )
+        oracle_cost = OracleCostEstimate(
+            dimension=self.uncertainty_dimension,
+            calls_estimate=self.oracle_calls_estimate,
+            tolerance=self.oracle_tolerance,
+        )
+        return AtomDescription(certificate, cost, oracle_cost)
+
+    def _compiled(
+        self, constraints: list[Any], variables: dict[str, cp.Variable]
+    ) -> CompiledAtom:
+        description = self.describe()
+        return CompiledAtom(
+            constraints,
+            variables,
+            description.certificate,
+            description.cost,
+            description.oracle_cost,
+        )
+
+    def _ellipsoid_point(self, point: Any) -> np.ndarray:
+        point = finite_array(point, "point", 1)
+        if point.shape != (self.uncertainty_dimension,) or np.linalg.norm(
+            self.C @ point
+        ) > self.rho * (1 + 1e-10):
+            raise ValueError("point must belong to the atom's ellipsoid")
+        return point
 
 
 @dataclass
-class EllipsoidSupportAtom:
+class EllipsoidSupportAtom(_AtomMethods):
     """Compile sup_{||C b|| <= rho} <S x + s0, b> <= g.T x + h."""
 
     atom_id: str
@@ -70,73 +211,58 @@ class EllipsoidSupportAtom:
     oracle_tolerance: float = 1e-3
 
     def __post_init__(self) -> None:
-        self.C = _as_matrix(self.C, "C")
-        _check_square(self.C, "C")
-        _check_nonsingular(self.C, "C")
-        self.S = _as_matrix(self.S, "S")
-        self.s0 = _as_vector(self.s0, "s0")
-        self.g = _as_vector(self.g, "g")
-        if self.rho <= 0:
-            raise ValueError("rho must be positive")
-        d = self.C.shape[0]
-        if self.S.shape[0] != d or self.s0.shape[0] != d:
-            raise ValueError("S, s0, and C dimensions are inconsistent")
-        if self.S.shape[1] != self.g.shape[0]:
-            raise ValueError("S and g must have the same decision dimension")
+        self.C = _ellipsoid_shape(self.C)
+        self.rho = positive_scalar(self.rho, "rho")
+        self._validate_common()
+        self._freeze_data()
 
     @property
     def uncertainty_dimension(self) -> int:
         return int(self.C.shape[0])
 
-    def compile(self, x: cp.Expression) -> CompiledAtom:
+    def describe(self) -> AtomDescription:
         d = self.uncertainty_dimension
-        q = cp.Variable(d, name=f"{self.atom_id}_q")
-        s_expr = _affine_vector(self.S, x, self.s0)
-        gamma_expr = _affine_scalar(self.g, x, self.h)
-        constraints = [
-            self.C.T @ q == s_expr,
-            self.rho * cp.norm(q, 2) <= gamma_expr,
-        ]
-        cost = CostEstimate(linear_equalities=d, soc_cones=(d + 1,))
-        certificate = ResidualCertificate(
-            atom_id=self.atom_id,
-            label=CertificateLabel.EXACT,
-            template="ellipsoid_support_socp",
-            output="SOCP",
-            exactness_obligation="C nonsingular, rho > 0, affine s(x) and gamma(x)",
-            metadata={
-                "uncertainty_dimension": d,
-                "rho": self.rho,
-                "cost": cost.describe(),
-            },
+        return self._description(
+            CostEstimate(linear_equalities=d, soc_cones=(d + 1,)),
+            "ellipsoid_support_socp",
+            "SOCP",
+            "C nonsingular, rho > 0, affine s(x) and gamma(x)",
+            rho=self.rho,
         )
-        oracle_cost = OracleCostEstimate(
-            dimension=d,
-            calls_estimate=self.oracle_calls_estimate,
-            tolerance=self.oracle_tolerance,
+
+    def compile(self, x: cp.Expression) -> CompiledAtom:
+        self.validate_x(x)
+        q = cp.Variable(self.uncertainty_dimension, name=f"{self.atom_id}_q")
+        return self._compiled(
+            [
+                self.C.T @ q == self.S @ x + self.s0,
+                self.rho * cp.norm(q, 2) <= self.g @ x + self.h,
+            ],
+            {q.name(): q},
         )
-        return CompiledAtom(constraints, {q.name(): q}, certificate, cost, oracle_cost)
 
-    def residual_value(self, x_value: Any) -> float:
-        x_array = _as_vector(x_value, "x_value")
-        s_value = self.S @ x_array + self.s0
-        gamma_value = float(self.g @ x_array + self.h)
-        q_value = np.linalg.solve(self.C.T, s_value)
-        return float(self.rho * np.linalg.norm(q_value, 2) - gamma_value)
+    def oracle(self, x_value: Any, *, tolerance: float = 1e-8) -> OracleResult:
+        positive_scalar(tolerance, "tolerance")
+        x = decision_value(x_value, len(self.g))
+        affine = self._support_affine
+        q = affine[:, :-1] @ x + affine[:, -1]
+        norm = float(np.linalg.norm(q))
+        point = (
+            lu_solve(self._ellipsoid_factor, self.rho * q / norm, check_finite=False)
+            if norm
+            else np.zeros_like(q)
+        )
+        residual = float(self.rho * norm - self.g @ x - self.h)
+        return OracleResult(residual, residual, point)
 
-    def worst_case_point(self, x_value: Any) -> np.ndarray:
-        x_array = _as_vector(x_value, "x_value")
-        s_value = self.S @ x_array + self.s0
-        q_value = np.linalg.solve(self.C.T, s_value)
-        q_norm = np.linalg.norm(q_value, 2)
-        if q_norm == 0:
-            return np.zeros(self.uncertainty_dimension)
-        y_value = self.rho * q_value / q_norm
-        return np.linalg.solve(self.C, y_value)
+    def scenario_cut(self, x: cp.Expression, point: Any) -> Any:
+        self.validate_x(x)
+        point = self._ellipsoid_point(point)
+        return point @ (self.S @ x + self.s0) <= self.g @ x + self.h
 
 
 @dataclass
-class BudgetSupportAtom:
+class BudgetSupportAtom(_AtomMethods):
     """Compile sup_{0 <= u <= 1, 1.T u <= Gamma} <S x + s0, u> <= g.T x + h."""
 
     atom_id: str
@@ -149,69 +275,68 @@ class BudgetSupportAtom:
     oracle_tolerance: float = 1e-3
 
     def __post_init__(self) -> None:
-        self.S = _as_matrix(self.S, "S")
-        self.s0 = _as_vector(self.s0, "s0")
-        self.g = _as_vector(self.g, "g")
-        if self.Gamma < 0:
-            raise ValueError("Gamma must be nonnegative")
-        d = self.s0.shape[0]
-        if self.S.shape[0] != d:
-            raise ValueError("S and s0 dimensions are inconsistent")
-        if self.S.shape[1] != self.g.shape[0]:
-            raise ValueError("S and g must have the same decision dimension")
+        self.Gamma = nonnegative_scalar(self.Gamma, "Gamma")
+        self.s0 = finite_array(self.s0, "s0", 1)
+        self._validate_common()
+        self._freeze_data()
 
     @property
     def uncertainty_dimension(self) -> int:
         return int(self.s0.shape[0])
 
-    def compile(self, x: cp.Expression) -> CompiledAtom:
-        d = self.uncertainty_dimension
-        beta = cp.Variable(nonneg=True, name=f"{self.atom_id}_beta")
-        p = cp.Variable(d, nonneg=True, name=f"{self.atom_id}_p")
-        s_expr = _affine_vector(self.S, x, self.s0)
-        gamma_expr = _affine_scalar(self.g, x, self.h)
-        constraints = [
-            beta + p >= s_expr,
-            self.Gamma * beta + cp.sum(p) <= gamma_expr,
-        ]
-        cost = CostEstimate(linear_inequalities=2 * d + 1)
-        certificate = ResidualCertificate(
-            atom_id=self.atom_id,
-            label=CertificateLabel.EXACT,
-            template="budget_support_lp",
-            output="LP",
-            exactness_obligation="LP strong duality for 0 <= u <= 1, 1.T u <= Gamma",
-            metadata={
-                "uncertainty_dimension": d,
-                "Gamma": self.Gamma,
-                "cost": cost.describe(),
-            },
+    def describe(self) -> AtomDescription:
+        return self._description(
+            CostEstimate(linear_inequalities=2 * self.uncertainty_dimension + 2),
+            "budget_support_lp",
+            "LP",
+            "LP strong duality for 0 <= u <= 1, 1.T u <= Gamma",
+            Gamma=self.Gamma,
         )
-        oracle_cost = OracleCostEstimate(
-            dimension=d,
-            calls_estimate=self.oracle_calls_estimate,
-            tolerance=self.oracle_tolerance,
-        )
-        return CompiledAtom(constraints, {beta.name(): beta, p.name(): p}, certificate, cost, oracle_cost)
 
-    def residual_value(self, x_value: Any) -> float:
-        x_array = _as_vector(x_value, "x_value")
-        s_value = self.S @ x_array + self.s0
-        gamma_value = float(self.g @ x_array + self.h)
-        remaining = float(self.Gamma)
-        support = 0.0
-        for slope in sorted((v for v in s_value if v > 0), reverse=True):
-            if remaining <= 0:
+    def compile(self, x: cp.Expression) -> CompiledAtom:
+        self.validate_x(x)
+        beta = cp.Variable(nonneg=True, name=f"{self.atom_id}_beta")
+        p = cp.Variable(
+            self.uncertainty_dimension, nonneg=True, name=f"{self.atom_id}_p"
+        )
+        return self._compiled(
+            [
+                beta + p >= self.S @ x + self.s0,
+                self.Gamma * beta + cp.sum(p) <= self.g @ x + self.h,
+            ],
+            {beta.name(): beta, p.name(): p},
+        )
+
+    def oracle(self, x_value: Any, *, tolerance: float = 1e-8) -> OracleResult:
+        positive_scalar(tolerance, "tolerance")
+        x = decision_value(x_value, len(self.g))
+        s = self.S @ x + self.s0
+        remaining = self.Gamma
+        point = np.zeros_like(s)
+        for index in np.argsort(-s, kind="stable"):
+            if remaining <= 0 or s[index] <= 0:
                 break
-            take = min(1.0, remaining)
-            support += take * float(slope)
-            remaining -= take
-        return float(support - gamma_value)
+            point[index] = min(1.0, remaining)
+            remaining -= point[index]
+        residual = float(s @ point - self.g @ x - self.h)
+        return OracleResult(residual, residual, point)
+
+    def scenario_cut(self, x: cp.Expression, point: Any) -> Any:
+        self.validate_x(x)
+        point = finite_array(point, "point", 1)
+        if (
+            point.shape != (self.uncertainty_dimension,)
+            or np.any(point < 0)
+            or np.any(point > 1)
+            or point.sum() > self.Gamma + 1e-10
+        ):
+            raise ValueError("point must belong to the atom's budget uncertainty set")
+        return point @ (self.S @ x + self.s0) <= self.g @ x + self.h
 
 
 @dataclass
-class QuadraticEllipsoidAtom:
-    """Compile a single quadratic payload over an ellipsoid with the S-lemma."""
+class QuadraticEllipsoidAtom(_AtomMethods):
+    """Compile sup_{||C b|| <= rho} .5*b.T*H*b + (S*x+s0).T*b + r.T*x+r0 <= g.T*x+h."""
 
     atom_id: str
     C: Any
@@ -227,60 +352,85 @@ class QuadraticEllipsoidAtom:
     oracle_tolerance: float = 1e-3
 
     def __post_init__(self) -> None:
-        self.C = _as_matrix(self.C, "C")
-        self.H = _as_matrix(self.H, "H")
-        _check_square(self.C, "C")
-        _check_nonsingular(self.C, "C")
-        _check_square(self.H, "H")
-        self.S = _as_matrix(self.S, "S")
-        self.s0 = _as_vector(self.s0, "s0")
-        self.r = _as_vector(self.r, "r")
-        self.g = _as_vector(self.g, "g")
-        if self.rho <= 0:
-            raise ValueError("rho must be positive")
-        d = self.C.shape[0]
-        if self.H.shape != (d, d):
+        self.C = _ellipsoid_shape(self.C)
+        self.rho = positive_scalar(self.rho, "rho")
+        self._validate_common()
+        self.H = finite_array(self.H, "H", 2)
+        if self.H.shape != self.C.shape:
             raise ValueError("H and C dimensions are inconsistent")
         if not np.allclose(self.H, self.H.T):
             raise ValueError("H must be symmetric")
-        if self.S.shape[0] != d or self.s0.shape[0] != d:
-            raise ValueError("S, s0, and C dimensions are inconsistent")
-        p = self.S.shape[1]
-        if self.r.shape[0] != p or self.g.shape[0] != p:
+        self.H = 0.5 * (self.H + self.H.T)
+        self.r = finite_array(self.r, "r", 1)
+        self.r0 = finite_scalar(self.r0, "r0")
+        if self.r.shape != self.g.shape:
             raise ValueError("S, r, and g must have the same decision dimension")
+        self._freeze_data()
+
+    @cached_property
+    def _quadratic_ball(self) -> PreparedQuadraticBall:
+        left = lu_solve(self._ellipsoid_factor, self.H, trans=1, check_finite=False)
+        H_ball = (
+            self.rho**2
+            * lu_solve(self._ellipsoid_factor, left.T, trans=1, check_finite=False).T
+        )
+        return PreparedQuadraticBall(H_ball)
 
     @property
     def uncertainty_dimension(self) -> int:
         return int(self.C.shape[0])
 
+    def describe(self) -> AtomDescription:
+        return self._description(
+            CostEstimate(
+                linear_inequalities=1, psd_blocks=(self.uncertainty_dimension + 1,)
+            ),
+            "s_lemma_quadratic_ellipsoid_sdp",
+            "SDP",
+            "single ellipsoidal quadratic constraint with C.T C positive definite and rho > 0",
+            rho=self.rho,
+        )
+
     def compile(self, x: cp.Expression) -> CompiledAtom:
+        self.validate_x(x)
         d = self.uncertainty_dimension
         lam = cp.Variable(nonneg=True, name=f"{self.atom_id}_lambda")
-        s_expr = _affine_vector(self.S, x, self.s0)
-        r_expr = _affine_scalar(self.r, x, self.r0)
-        gamma_expr = _affine_scalar(self.g, x, self.h)
         top_left = lam * (self.C.T @ self.C) - 0.5 * self.H
-        top_right = -0.5 * cp.reshape(s_expr, (d, 1), order="C")
-        bottom_left = top_right.T
-        bottom_right = cp.reshape(gamma_expr - r_expr - lam * self.rho**2, (1, 1), order="C")
-        lmi = cp.bmat([[top_left, top_right], [bottom_left, bottom_right]])
-        constraints = [lmi >> 0]
-        cost = CostEstimate(psd_blocks=(d + 1,))
-        certificate = ResidualCertificate(
-            atom_id=self.atom_id,
-            label=CertificateLabel.EXACT,
-            template="s_lemma_quadratic_ellipsoid_sdp",
-            output="SDP",
-            exactness_obligation="single ellipsoidal quadratic constraint with C.T C positive definite and rho > 0",
-            metadata={
-                "uncertainty_dimension": d,
-                "rho": self.rho,
-                "cost": cost.describe(),
-            },
+        top_right = -0.5 * cp.reshape(self.S @ x + self.s0, (d, 1), order="C")
+        bottom_right = cp.reshape(
+            (self.g - self.r) @ x + self.h - self.r0 - lam * self.rho**2,
+            (1, 1),
+            order="C",
         )
-        oracle_cost = OracleCostEstimate(
-            dimension=d,
-            calls_estimate=self.oracle_calls_estimate,
-            tolerance=self.oracle_tolerance,
+        lmi = cp.bmat([[top_left, top_right], [top_right.T, bottom_right]])
+        return self._compiled([lmi >> 0], {lam.name(): lam})
+
+    def oracle(self, x_value: Any, *, tolerance: float = 1e-8) -> OracleResult:
+        x = decision_value(x_value, len(self.g))
+        affine = self._support_affine
+        s_ball = self.rho * (affine[:, :-1] @ x + affine[:, -1])
+        result = self._quadratic_ball.maximize(s_ball, tolerance=tolerance)
+        point = lu_solve(
+            self._ellipsoid_factor, self.rho * result.point, check_finite=False
         )
-        return CompiledAtom(constraints, {lam.name(): lam}, certificate, cost, oracle_cost)
+        offset = float((self.r - self.g) @ x + self.r0 - self.h)
+        residual = float(
+            0.5 * point @ self.H @ point + (self.S @ x + self.s0) @ point + offset
+        )
+        return OracleResult(
+            residual,
+            max(residual, result.upper_bound + offset),
+            point,
+            result.iterations,
+        )
+
+    def scenario_cut(self, x: cp.Expression, point: Any) -> Any:
+        self.validate_x(x)
+        point = self._ellipsoid_point(point)
+        return (
+            0.5 * float(point @ self.H @ point)
+            + point @ (self.S @ x + self.s0)
+            + self.r @ x
+            + self.r0
+            <= self.g @ x + self.h
+        )

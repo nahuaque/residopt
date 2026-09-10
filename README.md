@@ -31,7 +31,97 @@ Implemented templates:
 - Certificate labels and propagation: exact, upper envelope, relaxation, oracle.
 - A simple compile-or-oracle cost rule for partial compilation.
 - A screened hybrid compiler path that solves the nominal problem, compiles
-  near-active atoms, and leaves the rest behind oracle certificates.
+  near-active atoms, and manages the rest with scenario cuts.
+- A shared solve loop with independent final verification of every atom,
+  including general quadratic ellipsoids and concave interior maxima.
+
+Verified solves
+---------------
+
+`CompiledModel.solve()` returns an objective only after checking all original
+robust atoms and the master constraints at `robust_tolerance` (default `1e-5`).
+Deferred atoms supply violated scenario cuts until the solution is verified.
+The quadratic oracle uses a primal value and a dual upper bound; feasibility
+uses the upper bound. These are numerical floating-point checks.
+
+```python
+value = model.solve(solver="CLARABEL", robust_tolerance=1e-5, max_rounds=100)
+print(model.solve_report.robust_feasible)
+print(model.solve_report.max_residual)
+```
+
+`model.problem.status` describes the CVXPY master. `model.solve_report` records
+the robust solve's status, rounds, new cuts, recovery compilations, and each
+atom's residual bounds.
+It is a snapshot of that solve, not a guarantee after changing parameters or
+variable values. `RobustSolveError` carries the report on solver failure,
+unverified feasibility, or exhaustion of `max_rounds`.
+
+If a master is unbounded, `solve()` compiles eligible deferred exact atoms and
+retries. This fallback preserves the original robust constraints and respects
+the configured certificate policy and cone-size cap. It does not use upper
+envelopes or modified-model certificates to recover. `solve_report.recovered_atoms`
+records the atom IDs promoted during that solve; their decisions and certificates
+record the reason. Promoted constraints remain in the model for subsequent
+solves. Each attempt, including an unbounded one, counts toward `max_rounds`.
+Set `recover_unbounded=False` to disable recovery. The requested solver must
+support the emitted cones. If recovery is unavailable or the resulting master
+is still unbounded, the call raises `RobustSolveError`; an incomplete master's
+unboundedness is not a conclusion about the original robust problem.
+
+An unbounded nominal screen also permits planning to continue. In that case,
+`model.screening_status` records the solver status, `screened_atoms` is empty,
+and the strategy callback receives `screened_active_fraction=None` instead of
+an invented activity estimate.
+
+`solve_master()` explicitly solves only the current master and clears the
+verification report. The standalone ellipsoid/quadratic benchmarks use this
+method and check feasibility separately; the public solver benchmark below
+measures `solve()` with verification included.
+`exact_certificates` describes an entirely compiled exact formulation
+of the original model; it is false for a model with deferred atoms and is separate
+from numerical verification. Relaxation certificates must name their modified
+`certified_model`; they are not accepted by default or marked conservative for
+the original model.
+
+Run a mixed SOCP/LP/oracle example:
+
+```bash
+uv run python examples/robust_hybrid.py
+```
+
+To see recovery from an unbounded nominal problem and master:
+
+```bash
+uv run python examples/unbounded_recovery.py
+```
+
+Atom data must be finite, and `x` must be a real CVXPY variable with shape `(p,)`.
+Column variables `(p, 1)` are rejected to prevent silent broadcasting.
+Built-in atom data is immutable, including its NumPy arrays. Construction copies
+caller-owned arrays. Use `dataclasses.replace(atom, h=new_bound)` to create a
+validated replacement, then compile a model with that replacement. Changing an
+atom via replacement does not change an already compiled CVXPY model.
+
+Ellipsoid oracles lazily cache the factorization of `C` and transformed affine
+coefficients. Quadratic oracles also cache the transformed Hessian and its
+eigendecomposition. Preparation happens on the first oracle call and is reused
+across decision values, tolerance refinements, and repeated solves. Replacement,
+copying, and deserialization create fresh caches. Every call still computes a
+fresh scenario and residual bound; quadratic feasibility uses the dual upper
+bound.
+
+Custom atoms implement the exported `RobustAtom` protocol, including `describe`,
+`compile`, `validate_x`, `oracle`, and `scenario_cut`. Descriptions let the
+compiler select a strategy before constructing conic expressions.
+
+`ResidualCompiler(strategy_selector=callback, expected_resolves=50)` accepts a
+policy called with an `AtomDescription` and a `StrategyContext` containing the
+atom count, nominal screened activity fraction (when available), and expected
+number of solves. The callback returns a `StrategyDecision`. Certificate
+acceptance and the configured cone-size cap still apply. The default remains
+the simple score heuristic; the experimental benchmark predictor is not
+automatically promoted to a production policy.
 
 Run the Section 7-style robust conic regression example:
 
@@ -44,6 +134,44 @@ Run tests:
 ```bash
 uv run pytest
 ```
+
+Timing the public solver
+------------------------
+
+Compilation and each verified solve expose immutable timing snapshots:
+
+```python
+from dataclasses import asdict
+
+value = model.solve(solver="CLARABEL")
+print(asdict(model.compilation_timing))
+print(asdict(model.solve_report.timing))
+print(model.solve_report.oracle_stats)  # calls, iterations, seconds per atom
+```
+
+`master_solve_seconds`, `oracle_seconds`, `cut_build_seconds`, `recovery_seconds`,
+and `constraint_check_seconds` are disjoint wall-clock phases. The remaining
+time is available as `timing.overhead_seconds`. `solver_core_seconds` is a subset
+of master time, or `None` when any solver call omits it.
+`final_verification_seconds` is the terminal oracle pass plus the master
+constraint check: it overlaps oracle/check time and must not be added again.
+Compilation's nominal solve and screening oracle times are subsets of its total.
+Counters reset on each solve and include attempted oracle calls on failure;
+`RobustSolveError.report` carries the diagnostics recorded before failure.
+Screening calls are timed separately in `compilation_timing`.
+
+Run a reproducible comparison of full compilation, oracle cuts, and the default
+screened hybrid using the public verified API:
+
+```bash
+uv run python benchmarks/hybrid_solver.py --suite all --repeat 3 --workload-size 3 --output tmp/benchmarks/hybrid.json
+```
+
+The benchmark includes cold preparation, screening, repeated parameter updates,
+recovery, and final verification. It retains failed trials in JSON, records
+source/package provenance, and reports objective and solution gaps against full
+compilation. See [the public solver benchmark notes](docs/HybridBenchmark.md)
+for methodology and the measured cache comparison.
 
 Run the ellipsoid support benchmark:
 
@@ -139,6 +267,13 @@ By default the validator uses deployable pre-baseline features and
 leave-one-suite-out validation. Use `--feature-set wall` for deployable
 modeling-overhead and cut-policy features; pass `--feature-set leaky` only for
 diagnostics.
+
+Validation requires explicit final-feasibility rates for both strategies and
+a measured nominal screening fraction. Legacy summaries without those fields
+are excluded with a warning. Generate fresh summaries with the current scripts;
+the frozen paper artifacts retain their original schema and results. Installed
+package users can install `residopt[benchmarks]` to obtain scikit-learn for the
+decision-rule validator; it is included in the repository's dev group.
 
 See `docs/BenchmarkAnalysis.md` for the current benchmark interpretation and
 reproduction commands. The frozen CSV snapshot behind the paper's benchmark

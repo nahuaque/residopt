@@ -119,6 +119,7 @@ class TrialResult:
     baseline_active_count: int
     baseline_violated_count: int
     baseline_final_feasible: bool
+    compiled_final_feasible: bool
 
 
 @dataclass(frozen=True)
@@ -179,6 +180,7 @@ class SummaryResult:
     baseline_active_fraction: float
     baseline_violated_count: float
     baseline_final_feasible_rate: float
+    compiled_final_feasible_rate: float
     feasible_inner_ceiling: float | None
     feasible_inner_ratio: float | None
 
@@ -450,10 +452,12 @@ def run_compiled(
         atoms=instance.atoms,
         base_constraints=base_constraints,
     )
+    if not compiled.is_fully_compiled:
+        raise RuntimeError("compiled benchmark requires all atoms to be compiled")
     build_seconds = time.perf_counter() - build_start
 
     solve_start = time.perf_counter()
-    value = compiled.solve(
+    value = compiled.solve_master(
         solver=solver, **solve_kwargs(solver, config.solver_tolerance)
     )
     solve_wall_seconds = time.perf_counter() - solve_start
@@ -726,6 +730,8 @@ def run_trial(
         baseline_active_count=cutting_diag.active_count,
         baseline_violated_count=cutting_diag.violated_count,
         baseline_final_feasible=cutting_diag.max_residual <= config.robust_tolerance,
+        compiled_final_feasible=compiled.status in {cp.OPTIMAL, cp.OPTIMAL_INACCURATE}
+        and compiled_diag.max_residual <= config.robust_tolerance,
     )
 
 
@@ -886,6 +892,9 @@ def summarize_trials(trials: list[TrialResult]) -> list[SummaryResult]:
                 ),
                 baseline_violated_count=median(
                     trial.baseline_violated_count for trial in group
+                ),
+                compiled_final_feasible_rate=statistics.fmean(
+                    trial.compiled_final_feasible for trial in group
                 ),
                 baseline_final_feasible_rate=statistics.fmean(
                     trial.baseline_final_feasible for trial in group
@@ -1099,6 +1108,8 @@ def run_compiled_amortization(
         atoms=instance.atoms,
         base_constraints=base_constraints,
     )
+    if not compiled.is_fully_compiled:
+        raise RuntimeError("compiled benchmark requires all atoms to be compiled")
     build_seconds = time.perf_counter() - build_start
 
     solve_wall_times: list[float] = []
@@ -1107,7 +1118,9 @@ def run_compiled_amortization(
     for y_value in y_values:
         y_param.value = y_value
         solve_start = time.perf_counter()
-        compiled.solve(solver=solver, **solve_kwargs(solver, config.solver_tolerance))
+        compiled.solve_master(
+            solver=solver, **solve_kwargs(solver, config.solver_tolerance)
+        )
         solve_wall_times.append(time.perf_counter() - solve_start)
         solver_seconds += solver_core_seconds(compiled.problem)
         if x.value is None:

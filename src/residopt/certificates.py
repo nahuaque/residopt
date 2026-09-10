@@ -35,6 +35,18 @@ class ResidualCertificate:
     strategy: Strategy = Strategy.COMPILE
     diagnostics: tuple[str, ...] = ()
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    certified_model: str = "original"
+
+    def __post_init__(self) -> None:
+        if not self.certified_model.strip():
+            raise ValueError("certified_model must name the model being certified")
+        if (
+            self.label is CertificateLabel.RELAXATION
+            and self.certified_model == "original"
+        ):
+            raise ValueError(
+                "a relaxation must explicitly name its modified certified_model"
+            )
 
     @property
     def is_exact(self) -> bool:
@@ -42,13 +54,14 @@ class ResidualCertificate:
 
     @property
     def is_conservative(self) -> bool:
-        return self.label in {
+        return self.certified_model == "original" and self.label in {
             CertificateLabel.EXACT,
             CertificateLabel.UPPER_ENVELOPE,
-            CertificateLabel.RELAXATION,
         }
 
-    def with_strategy(self, strategy: Strategy, reason: str | None = None) -> "ResidualCertificate":
+    def with_strategy(
+        self, strategy: Strategy, reason: str | None = None
+    ) -> "ResidualCertificate":
         diagnostics = self.diagnostics
         if reason:
             diagnostics = (*diagnostics, reason)

@@ -8,13 +8,17 @@ license = "MIT"
 dependencies = [
     "cvxpy>=1.9.2",
     "numpy>=2.0",
-    "scikit-learn>=1.9.0",
+    "scipy>=1.13",
 ]
+
+[project.optional-dependencies]
+benchmarks = ["scikit-learn>=1.9.0"]
 
 [dependency-groups]
 dev = [
     "pytest>=8.0",
     "ruff>=0.12",
+    "scikit-learn>=1.9.0",
 ]
 
 [build-system]
@@ -23,3 +27,6 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

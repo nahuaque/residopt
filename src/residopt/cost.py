@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from math import log
 
 from .certificates import CertificateLabel, Strategy
+from .validation import positive_integer, positive_scalar
 
 
 @dataclass(frozen=True)
@@ -50,10 +51,18 @@ class OracleCostEstimate:
     exponent: float = 2.5
     tolerance: float = 1e-3
 
+    def __post_init__(self) -> None:
+        positive_integer(self.dimension, "dimension")
+        positive_integer(self.calls_estimate, "calls_estimate")
+        positive_scalar(self.exponent, "exponent")
+        positive_scalar(self.tolerance, "tolerance")
+
     @property
     def score(self) -> float:
         tol = max(min(self.tolerance, 0.5), 1e-12)
-        return float(self.calls_estimate * (self.dimension**self.exponent) * log(1.0 / tol))
+        return float(
+            self.calls_estimate * (self.dimension**self.exponent) * log(1.0 / tol)
+        )
 
 
 def required_inner_tolerance(
@@ -63,10 +72,10 @@ def required_inner_tolerance(
 ) -> float:
     """Couple oracle termination to the requested robust feasibility tolerance."""
 
-    if robust_tolerance <= 0:
-        raise ValueError("robust_tolerance must be positive")
-    if safety_factor <= 0:
-        raise ValueError("safety_factor must be positive")
+    positive_scalar(robust_tolerance, "robust_tolerance")
+    positive_scalar(safety_factor, "safety_factor")
+    if safety_factor < 1:
+        raise ValueError("safety_factor must be at least 1")
     return robust_tolerance / safety_factor
 
 
@@ -78,6 +87,15 @@ class StrategyDecision:
     reason: str
     cone_score: float
     oracle_score: float | None
+
+
+@dataclass(frozen=True)
+class StrategyContext:
+    """Pre-solve workload features supplied to a configurable strategy policy."""
+
+    atom_count: int
+    screened_active_fraction: float | None
+    expected_resolves: int
 
 
 def choose_strategy(

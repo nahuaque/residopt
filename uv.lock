@@ -392,6 +392,11 @@ source = { editable = "." }
 dependencies = [
     { name = "cvxpy" },
     { name = "numpy" },
+    { name = "scipy" },
+]
+
+[package.optional-dependencies]
+benchmarks = [
     { name = "scikit-learn" },
 ]
 
@@ -399,19 +404,22 @@ dependencies = [
 dev = [
     { name = "pytest" },
     { name = "ruff" },
+    { name = "scikit-learn" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "cvxpy", specifier = ">=1.9.2" },
     { name = "numpy", specifier = ">=2.0" },
-    { name = "scikit-learn", specifier = ">=1.9.0" },
+    { name = "scikit-learn", marker = "extra == 'benchmarks'", specifier = ">=1.9.0" },
+    { name = "scipy", specifier = ">=1.13" },
 ]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "pytest", specifier = ">=8.0" },
     { name = "ruff", specifier = ">=0.12" },
+    { name = "scikit-learn", specifier = ">=1.9.0" },
 ]
 
 [[package]]

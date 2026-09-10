@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import math
+import warnings
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Sequence
@@ -57,13 +58,12 @@ def row_key(row: dict[str, str], source: Path) -> tuple[str, str, str, str]:
 
 
 def screened_active_fraction(row: dict[str, str]) -> float:
-    if "screened_active_fraction" in row:
-        return parse_float(row, "screened_active_fraction", 0.0)
-    if "target_active_fraction" in row:
-        return parse_float(row, "target_active_fraction", 0.0)
-    if "target_tight_fraction" in row:
-        return parse_float(row, "target_tight_fraction", 0.0)
-    return parse_float(row, "compiled_active_fraction", 0.0)
+    value = parse_float(row, "screened_active_fraction", float("nan"))
+    if not math.isfinite(value) or not 0 <= value <= 1:
+        raise ValueError(
+            "deployable features require a finite screened_active_fraction in [0, 1]"
+        )
+    return value
 
 
 def expected_resolves(row: dict[str, str]) -> float:
@@ -110,7 +110,10 @@ def feature_vector(row: dict[str, str], *, feature_set: str) -> np.ndarray:
     is_socp = 1.0 - is_quadratic
     m = max(1.0, parse_float(row, "m", 1.0))
     d = max(1.0, parse_float(row, "d", 1.0))
-    active = screened_active_fraction(row)
+    if feature_set == "leaky" and "screened_active_fraction" not in row:
+        active = parse_float(row, "compiled_active_fraction", 0.0)
+    else:
+        active = screened_active_fraction(row)
     resolves = expected_resolves(row)
     cone_score = family_cone_score(row)
     modeling_score = modeling_overhead_score(row)
@@ -254,17 +257,22 @@ def leave_one_suite_out_splits(
 
 
 def target_log_uplift(row: dict[str, str], target: str) -> float:
-    if target == "core":
-        value = parse_float(row, "core_uplift", 1.0)
-    else:
-        value = parse_float(row, "uplift", 1.0)
-    return math.log(max(value, 1e-12))
+    field = "core_uplift" if target == "core" else "uplift"
+    value = parse_float(row, field, float("nan"))
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{field} must be a finite positive measured ratio")
+    return math.log(value)
 
 
 def is_verified(row: dict[str, str]) -> bool:
-    status = row.get("baseline_status", "")
-    feasible_rate = parse_float(row, "baseline_final_feasible_rate", 1.0)
-    return "infeasible" not in status and feasible_rate >= 1.0
+    allowed = {"verified", "optimal", "optimal_inaccurate"}
+    for prefix in ("baseline", "compiled"):
+        statuses = row.get(f"{prefix}_status", "").removeprefix("mixed:").split(",")
+        if not set(statuses) <= allowed:
+            return False
+        if parse_float(row, f"{prefix}_final_feasible_rate", float("nan")) != 1.0:
+            return False
+    return True
 
 
 def load_rows(
@@ -280,38 +288,46 @@ def load_rows(
             if reader.fieldnames and {"strategy", "total_seconds"} <= set(
                 reader.fieldnames
             ):
-                rows.extend(
-                    (path, row)
-                    for row in amortization_decision_rows(file_rows)
-                    if include_infeasible or is_verified(row)
-                )
-                continue
+                file_rows = amortization_decision_rows(file_rows)
+            rejected = 0
             for row in file_rows:
-                if (
-                    "uplift" in row
-                    and "m" in row
-                    and "d" in row
-                    and (include_infeasible or is_verified(row))
-                ):
-                    rows.append((path, row))
+                if not {"uplift", "m", "d"} <= row.keys():
+                    continue
+                if not include_infeasible and not is_verified(row):
+                    rejected += 1
+                    continue
+                rows.append((path, row))
+            if rejected:
+                warnings.warn(
+                    f"{path}: excluded {rejected} rows without successful final verification of both strategies; regenerate legacy summaries with compiled_final_feasible_rate",
+                    stacklevel=2,
+                )
     return rows
 
 
 def amortization_decision_rows(
     rows: Sequence[dict[str, str]],
 ) -> list[dict[str, str]]:
-    by_case: dict[str, list[dict[str, str]]] = {}
+    by_case: dict[tuple[str, ...], list[dict[str, str]]] = {}
     for row in rows:
-        by_case.setdefault(row.get("case", ""), []).append(row)
+        key = tuple(
+            row.get(field, "")
+            for field in ("case", "workload_size", "n", "p", "m", "d")
+        )
+        by_case.setdefault(key, []).append(row)
 
     decisions: list[dict[str, str]] = []
     for case_rows in by_case.values():
-        compiled = next(
-            (row for row in case_rows if row.get("strategy") == "compiled_cached"),
-            None,
-        )
-        if compiled is None:
+        compiled_rows = [
+            row for row in case_rows if row.get("strategy") == "compiled_cached"
+        ]
+        if not compiled_rows:
             continue
+        if len(compiled_rows) != 1:
+            raise ValueError(
+                "amortization comparisons require one compiled reference per case and workload"
+            )
+        compiled = compiled_rows[0]
         compiled_total = parse_float(compiled, "total_seconds", 0.0)
         compiled_core = parse_float(compiled, "solver_seconds", 0.0)
         for row in case_rows:
@@ -327,16 +343,28 @@ def amortization_decision_rows(
             decision["cut_policy"] = strategy.removeprefix("cut_")
             decision["uplift"] = str(safe_ratio(oracle_total, compiled_total))
             decision["core_uplift"] = str(safe_ratio(oracle_core, compiled_core))
-            decision["baseline_final_feasible_rate"] = row.get("feasible_rate", "1.0")
-            decision["baseline_status"] = ""
-            decision["screened_active_fraction"] = str(screened_active_fraction(row))
+            decision["baseline_final_feasible_rate"] = row.get("feasible_rate", "")
+            decision["compiled_final_feasible_rate"] = compiled.get("feasible_rate", "")
+            # Amortization rates come from an explicit check after every solve.
+            decision["baseline_status"] = (
+                "verified"
+                if parse_float(row, "feasible_rate", float("nan")) == 1.0
+                else "unverified"
+            )
+            decision["compiled_status"] = (
+                "verified"
+                if parse_float(compiled, "feasible_rate", float("nan")) == 1.0
+                else "unverified"
+            )
             decisions.append(decision)
     return decisions
 
 
 def safe_ratio(numerator: float, denominator: float) -> float:
-    if denominator <= 0.0:
-        return 1.0
+    if not all(
+        math.isfinite(value) and value > 0 for value in (numerator, denominator)
+    ):
+        raise ValueError("timings must be finite and positive to compute an uplift")
     return numerator / denominator
 
 
@@ -355,6 +383,13 @@ def validate(
     protocol: str,
 ) -> list[DecisionRow]:
     ordered = sorted(rows, key=lambda item: row_key(item[1], item[0]))
+    if len(ordered) < 2 or (
+        protocol == "leave-one-suite-out"
+        and len({suite_name(source) for source, _ in ordered}) < 2
+    ):
+        raise ValueError(
+            "validation requires verified rows from at least two suites (or two rows for alternate splitting)"
+        )
     if protocol == "alternate":
         train, test = alternating_split(ordered)
         return predict_rows(
