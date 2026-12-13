@@ -1,2 +1,3 @@
 recursive-include benchmarks *.py
+recursive-include docs/benchmark_validation *.csv *.md
 recursive-include examples *.py

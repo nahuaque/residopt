@@ -293,6 +293,19 @@ verified arm in each comparison. Run it on the saved December summaries with
 uv run python benchmarks/decision_rule.py docs/benchmark_validation/*.csv --protocol leave-one-problem-out --target wall --feature-set wall
 ```
 
+For repeated solves, `--feature-set workload` estimates cold and warm costs
+separately. It ranks cached compilation against the available cut policies.
+To test it on ten separate workloads and save one choice per workload, run
+
+```bash
+uv run python benchmarks/decision_rule.py docs/benchmark_validation/*.csv docs/benchmark_validation/workloads/calibration.csv --feature-set workload --holdout docs/benchmark_validation/workloads/holdout.csv --workload-out tmp/benchmarks/workload_choices.csv
+```
+
+The [wall-time predictor study](docs/benchmark_validation/workloads/README.md)
+compares excess time and accuracy with the original model and shows how to
+choose a strategy using only pre-solve inputs. This experimental predictor
+leaves the production compiler policy unchanged.
+
 The default features are available before running a baseline. Use
 `--feature-set wall` for modeling-overhead and cut-policy features.
 Reserve `--feature-set leaky` for post-solve diagnostics.

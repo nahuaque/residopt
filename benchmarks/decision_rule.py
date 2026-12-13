@@ -1,4 +1,4 @@
-"""Validate a simple empirical compile-or-oracle decision rule on benchmark CSVs."""
+"""Validate compile-or-oracle predictions and repeated workload choices."""
 
 from __future__ import annotations
 
@@ -17,6 +17,11 @@ from sklearn.model_selection import LeaveOneGroupOut
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
+if __package__:
+    from ._workload import Workload, WorkloadPredictor, best_strategy
+else:
+    from _workload import Workload, WorkloadPredictor, best_strategy
+
 
 @dataclass(frozen=True)
 class DecisionRow:
@@ -32,6 +37,7 @@ class DecisionRow:
     cut_policy: str
     split: str
     target: str
+    feature_set: str
     actual_winner: str
     predicted_winner: str
     actual_log_uplift: float
@@ -42,6 +48,23 @@ class DecisionRow:
     selected_seconds: float | None
     excess_seconds: float | None
     excess_fraction: float | None
+    compiled_seconds: float | None
+    baseline_seconds: float | None
+
+
+@dataclass(frozen=True)
+class WorkloadChoice:
+    fold: str
+    source: str
+    case: str
+    base_problem_id: str
+    workload_size: int
+    feature_set: str
+    selected: str
+    fastest: str
+    selected_seconds: float
+    fastest_seconds: float
+    excess_seconds: float
 
 
 def parse_float(row: dict[str, str], name: str, default: float = 0.0) -> float:
@@ -77,8 +100,39 @@ def screened_active_fraction(row: dict[str, str]) -> float:
     return value
 
 
-def expected_resolves(row: dict[str, str]) -> float:
-    return max(1.0, parse_float(row, "workload_size", 1.0))
+def expected_resolves(row: dict[str, str]) -> int:
+    if "workload_size" not in row:
+        return 1
+    count = parse_float(row, "workload_size", math.nan)
+    if not math.isfinite(count) or count < 1 or not count.is_integer():
+        raise ValueError("workload_size must be a positive integer")
+    return int(count)
+
+
+def workload_inputs(row: dict[str, str]) -> Workload:
+    return Workload(
+        family=row["family"],
+        n=int(row["n"]),
+        p=int(row["p"]),
+        m=int(row["m"]),
+        d=int(row["d"]),
+        active=screened_active_fraction(row),
+        size=expected_resolves(row),
+    )
+
+
+def fit_workloads(rows, penalty: float = 1.0) -> WorkloadPredictor:
+    """Train only on verified repeated workloads from the training partition."""
+    examples = []
+    for source, row in rows:
+        if expected_resolves(row) == 1:
+            continue
+        if not is_verified(row) or row.get("timing_protocol") != "verified-v2":
+            raise ValueError("workload model requires verified-v2 measurements")
+        target_log_uplift(row, "wall")
+        key = (source, row["base_problem_id"], row["case"], row["workload_size"])
+        examples.append((key, workload_inputs(row), row))
+    return WorkloadPredictor.fit(examples, penalty)
 
 
 def family_cone_score(row: dict[str, str]) -> float:
@@ -212,32 +266,51 @@ def predict_rows(
     if not train or not test:
         raise ValueError("need nonempty train and heldout rows")
 
-    x_train = np.vstack(
-        [feature_vector(row, feature_set=feature_set) for _, row in train]
-    )
-    y_train = np.array(
-        [target_log_uplift(row, target) for _, row in train], dtype=float
-    )
-    model = fit_model(x_train, y_train, penalty)
-
     split_rows: list[tuple[str, Sequence[tuple[Path, dict[str, str]]]]] = [
         ("heldout", test)
     ]
     if include_train_predictions:
         split_rows.insert(0, ("train", train))
 
+    workload_model = None
+    direct_features = feature_set
+    direct_model = None
+    needs_direct = True
+    if feature_set == "workload":
+        if target != "wall":
+            raise ValueError("workload features require the wall target")
+        sizes = {expected_resolves(r) for _, rows in split_rows for _, r in rows}
+        if any(size > 1 for size in sizes):
+            workload_model = fit_workloads(train, penalty)
+        # Leave the single-solve wall predictor and its training data intact.
+        needs_direct = 1 in sizes
+        direct_features = "wall"
+    if needs_direct:
+        x_train = np.vstack(
+            [feature_vector(row, feature_set=direct_features) for _, row in train]
+        )
+        y_train = np.array(
+            [target_log_uplift(row, target) for _, row in train], dtype=float
+        )
+        direct_model = fit_model(x_train, y_train, penalty)
+
     output: list[DecisionRow] = []
     for split, rows in split_rows:
         for source, row in rows:
             actual = target_log_uplift(row, target)
-            x_row = feature_vector(row, feature_set=feature_set).reshape(1, -1)
-            predicted = float(model.predict(x_row)[0])
+            if workload_model is not None and expected_resolves(row) > 1:
+                predicted = workload_model.predict_log_uplift(
+                    workload_inputs(row), row["baseline"]
+                )
+            else:
+                x_row = feature_vector(row, feature_set=direct_features).reshape(1, -1)
+                predicted = float(direct_model.predict(x_row)[0])
             actual_winner = (
                 "compile" if actual > 0.0 else "oracle" if actual < 0.0 else "tie"
             )
             predicted_winner = "compile" if predicted > 0.0 else "oracle"
             verified = is_verified(row)
-            fastest = selected = excess = fraction = None
+            compiled = baseline = fastest = selected = excess = fraction = None
             if verified:
                 compiled, baseline = comparison_times(row, target)
                 fastest = min(compiled, baseline)
@@ -251,13 +324,14 @@ def predict_rows(
                     source=source.name,
                     case=row.get("case", ""),
                     base_problem_id=row.get("base_problem_id", ""),
-                    workload_size=int(expected_resolves(row)),
+                    workload_size=expected_resolves(row),
                     timing_protocol=row.get("timing_protocol", "legacy"),
                     family=row_family(row),
                     baseline=row.get("baseline", ""),
                     cut_policy=row.get("cut_policy", ""),
                     split=split,
                     target=target,
+                    feature_set=feature_set,
                     actual_winner=actual_winner,
                     predicted_winner=predicted_winner,
                     actual_log_uplift=actual,
@@ -268,6 +342,8 @@ def predict_rows(
                     selected_seconds=selected,
                     excess_seconds=excess,
                     excess_fraction=fraction,
+                    compiled_seconds=compiled,
+                    baseline_seconds=baseline,
                 )
             )
     return output
@@ -282,6 +358,19 @@ def alternating_split(
     )
 
 
+def problem_ids(rows):
+    identities = [row.get("base_problem_id", "") for _, row in rows]
+    if any(
+        not re.fullmatch(r"[0-9a-f]{64}", identity or "") for identity in identities
+    ):
+        raise ValueError(
+            "regenerate benchmark summaries with a SHA-256 base_problem_id for every row"
+        )
+    if not all(is_verified(row) for _, row in rows):
+        raise ValueError("problem holdout requires verified comparisons")
+    return identities
+
+
 def grouped_splits(
     ordered: Sequence[tuple[Path, dict[str, str]]],
     protocol: str,
@@ -291,16 +380,7 @@ def grouped_splits(
     if protocol == "leave-one-suite-out":
         groups = np.array([suite_name(source) for source, _ in ordered])
     elif protocol == "leave-one-problem-out":
-        identities = [row.get("base_problem_id", "") for _, row in ordered]
-        if any(
-            not re.fullmatch(r"[0-9a-f]{64}", identity or "") for identity in identities
-        ):
-            raise ValueError(
-                "regenerate benchmark summaries with a SHA-256 base_problem_id for every row"
-            )
-        if not all(is_verified(row) for _, row in ordered):
-            raise ValueError("problem holdout requires verified comparisons")
-        groups = np.array(identities)
+        groups = np.array(problem_ids(ordered))
     else:
         raise ValueError(f"unknown validation protocol: {protocol}")
     if len(set(groups)) < 2:
@@ -434,6 +514,9 @@ def amortization_decision_rows(
             decision["cut_policy"] = strategy.removeprefix("cut_")
             decision["compiled_total_seconds"] = str(compiled_total)
             decision["baseline_total_seconds"] = str(oracle_total)
+            for phase in ("cold_seconds", "warm_seconds"):
+                decision["compiled_" + phase] = compiled.get(phase, "")
+                decision["baseline_" + phase] = row.get(phase, "")
             decision["compiled_core_oracle_seconds"] = str(compiled_core)
             decision["baseline_core_oracle_seconds"] = str(oracle_core)
             decision["uplift"] = str(safe_ratio(oracle_total, compiled_total))
@@ -481,12 +564,38 @@ def validate(
     penalty: float,
     feature_set: str,
     protocol: str,
+    holdout: Sequence[tuple[Path, dict[str, str]]] | None = None,
 ) -> list[DecisionRow]:
     ordered = sorted(rows, key=lambda item: row_key(item[1], item[0]))
+    all_rows = ordered + list(holdout or [])
+    if len({row.get("timing_protocol", "legacy") for _, row in all_rows}) > 1:
+        raise ValueError("cannot mix different timing protocols in one validation run")
+    if feature_set == "workload":
+        if protocol not in {"leave-one-problem-out", "holdout"}:
+            raise ValueError("workload predictions require a disjoint problem holdout")
+        if not all(row.get("timing_protocol") == "verified-v2" for _, row in all_rows):
+            raise ValueError("workload model requires verified-v2 measurements")
+    if protocol == "holdout":
+        if feature_set == "leaky":
+            raise ValueError("separate holdout requires pre-solve features")
+        if not holdout:
+            raise ValueError("empty holdout")
+        if set(problem_ids(ordered)).intersection(problem_ids(holdout)):
+            raise ValueError("training and holdout share a base problem")
+        return predict_rows(
+            train=ordered,
+            test=holdout,
+            target=target,
+            penalty=penalty,
+            feature_set=feature_set,
+            protocol=protocol,
+            fold="holdout",
+            include_train_predictions=False,
+        )
+    if holdout is not None:
+        raise ValueError("holdout data requires the holdout protocol")
     if len(ordered) < 2:
         raise ValueError("validation requires at least two rows")
-    if len({row.get("timing_protocol", "legacy") for _, row in ordered}) > 1:
-        raise ValueError("cannot mix different timing protocols in one validation run")
     if protocol == "alternate":
         train, test = alternating_split(ordered)
         return predict_rows(
@@ -517,7 +626,57 @@ def validate(
     return output
 
 
-def write_csv(path: Path, rows: Sequence[DecisionRow]) -> None:
+def workload_choices(rows: Sequence[DecisionRow]) -> list[WorkloadChoice]:
+    """Make one held-out decision per workload using predicted ratios only."""
+    groups = {}
+    for row in rows:
+        if (
+            row.split == "heldout"
+            and row.target == "wall"
+            and row.workload_size > 1
+            and row.feature_set != "leaky"
+            and row.protocol != "alternate"
+        ):
+            key = (
+                row.fold,
+                row.source,
+                row.case,
+                row.base_problem_id,
+                row.workload_size,
+                row.feature_set,
+            )
+            groups.setdefault(key, []).append(row)
+    choices = []
+    for key, group in groups.items():
+        if not all(row.verified for row in group):
+            continue
+        if len({row.compiled_seconds for row in group}) != 1:
+            raise ValueError("workload policies must share a compiled reference")
+        predictions = {"compiled_cached": 0.0}
+        times = {"compiled_cached": group[0].compiled_seconds}
+        for row in group:
+            if row.baseline in predictions:
+                raise ValueError("duplicate cut policy for one workload")
+            predictions[row.baseline] = row.predicted_log_uplift
+            times[row.baseline] = row.baseline_seconds
+        selected = best_strategy(predictions)
+        fastest = min(times, key=times.get)
+        choices.append(
+            WorkloadChoice(
+                *key,
+                selected,
+                fastest,
+                times[selected],
+                times[fastest],
+                times[selected] - times[fastest],
+            )
+        )
+    return choices
+
+
+def write_csv(
+    path: Path, rows: Sequence[DecisionRow] | Sequence[WorkloadChoice]
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="") as handle:
         writer = csv.DictWriter(
@@ -545,6 +704,21 @@ def print_summary(rows: Sequence[DecisionRow]) -> None:
             )
         if rows[0].protocol == "leave-one-problem-out":
             print(f"  {len({r.fold for r in split_rows})} held-out base problems")
+    choices = workload_choices(rows)
+    if choices:
+        repeated = [
+            r
+            for r in rows
+            if r.verified and r.workload_size > 1 and r.split == "heldout"
+        ]
+        print(
+            f"repeated pairs {sum(r.correct for r in repeated)}/{len(repeated)}, excess {math.fsum(r.excess_seconds for r in repeated):.6f}s"
+        )
+        fastest = math.fsum(c.fastest_seconds for c in choices)
+        extra = math.fsum(c.excess_seconds for c in choices)
+        print(
+            f"one choice per workload {sum(c.excess_seconds == 0 for c in choices)}/{len(choices)}, fastest {fastest:.6f}s, excess {extra:.6f}s ({extra / fastest:.2%})"
+        )
     if any(row.protocol == "leave-one-suite-out" for row in rows):
         print("heldout by suite:")
         for fold in sorted({row.fold for row in rows}):
@@ -568,38 +742,78 @@ def print_summary(rows: Sequence[DecisionRow]) -> None:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("csv", nargs="+", type=Path, help="Benchmark summary CSVs.")
-    parser.add_argument("--target", choices=("wall", "core"), default="core")
+    parser.add_argument("--target", choices=("wall", "core"))
     parser.add_argument(
         "--feature-set",
-        choices=("apriori", "wall", "leaky"),
+        choices=("apriori", "wall", "workload", "leaky"),
         default="apriori",
         help=(
             "Use deployable structural features, wall-time modeling/cut-policy "
-            "features, or post-hoc leaky baseline counters."
+            "features, separate cold and warm workload models, or post-hoc leaky baseline counters."
         ),
     )
-    parser.add_argument(
+    split = parser.add_mutually_exclusive_group()
+    split.add_argument(
         "--protocol",
         choices=("leave-one-suite-out", "leave-one-problem-out", "alternate"),
-        default="leave-one-suite-out",
+    )
+    split.add_argument(
+        "--holdout",
+        type=Path,
+        nargs="+",
+        help="Score separate CSVs with disjoint base problems.",
     )
     parser.add_argument("--include-infeasible", action="store_true")
     parser.add_argument("--penalty", type=float, default=1.0)
     parser.add_argument("--out", type=Path, help="Write row-level predictions to CSV.")
-    return parser.parse_args()
+    parser.add_argument(
+        "--workload-out",
+        type=Path,
+        help="Write one held-out wall-time choice per repeated workload.",
+    )
+    args = parser.parse_args()
+    if args.target is None:
+        args.target = "wall" if args.feature_set == "workload" else "core"
+    if args.feature_set == "workload" and args.target != "wall":
+        parser.error("workload prediction requires --target wall")
+    if args.workload_out and (
+        args.target != "wall"
+        or args.feature_set == "leaky"
+        or args.protocol == "alternate"
+    ):
+        parser.error(
+            "--workload-out requires grouped wall-time predictions with pre-solve features"
+        )
+    return args
 
 
 def main() -> None:
     args = parse_args()
     rows = load_rows(args.csv, include_infeasible=args.include_infeasible)
+    holdout = None
+    protocol = args.protocol or (
+        "leave-one-problem-out"
+        if args.feature_set == "workload"
+        else "leave-one-suite-out"
+    )
+    if args.holdout:
+        # Never silently remove a failed candidate before ranking a holdout.
+        holdout = load_rows(args.holdout, include_infeasible=True)
+        protocol = "holdout"
     decisions = validate(
         rows,
         target=args.target,
         penalty=args.penalty,
         feature_set=args.feature_set,
-        protocol=args.protocol,
+        protocol=protocol,
+        holdout=holdout,
     )
     print_summary(decisions)
+    if args.workload_out:
+        choices = workload_choices(decisions)
+        if not choices:
+            raise SystemExit("No verified repeated wall-time workloads to report")
+        write_csv(args.workload_out, choices)
     if args.out:
         write_csv(args.out, decisions)
         print(f"wrote {args.out}")
