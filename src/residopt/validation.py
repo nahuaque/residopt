@@ -41,6 +41,16 @@ def positive_integer(value: Any, name: str) -> int:
     return int(value)
 
 
+def nonnegative_integer(value: Any, name: str) -> int:
+    if (
+        isinstance(value, (bool, np.bool_))
+        or not isinstance(value, (int, np.integer))
+        or value < 0
+    ):
+        raise ValueError(f"{name} must be a nonnegative integer")
+    return int(value)
+
+
 def finite_array(value: Any, name: str, ndim: int) -> np.ndarray:
     if np.iscomplexobj(value):
         raise ValueError(f"{name} must be real")

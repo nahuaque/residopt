@@ -30,6 +30,7 @@ from .cost import (
     required_inner_tolerance,
 )
 from .oracles import OracleResult
+from .cut_pool import CutPoolPolicy
 from .diagnostics import CompilationTiming, OracleStats, SolveTiming
 
 __all__ = [
@@ -40,6 +41,7 @@ __all__ = [
     "CompiledModel",
     "CompilationTiming",
     "CostEstimate",
+    "CutPoolPolicy",
     "EllipsoidSupportAtom",
     "OracleCostEstimate",
     "OracleResult",

@@ -28,6 +28,7 @@ class SolveTiming:
     """Wall-clock phase times and explicitly overlapping diagnostic subsets.
 
     master_solve, oracle, cut_build, recovery, and constraint_check are disjoint.
+    cut_build includes retention, duplicate checks and master rebuilds for cuts.
     solver_core is a subset of master_solve (None if any solver omits its time).
     final_verification is the terminal oracle pass plus its constraint check,
     so is already included in oracle and constraint_check. It is zero if the

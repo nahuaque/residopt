@@ -87,6 +87,43 @@ measures `solve()` with verification included.
 of the original model; it is false for a model with deferred atoms and is separate
 from numerical verification.
 
+### Managing cuts across repeated solves
+
+By default, `solve()` keeps all installed scenario cuts. This works well when
+similar targets reuse the same small master. If the pool keeps growing as you
+update CVXPY parameters, try retaining the newest cut per atom.
+
+```python
+from residopt import CutPoolPolicy
+
+policy = CutPoolPolicy(max_per_atom=1)
+for value in targets:
+    target.value = value
+    model.solve(solver="CLARABEL", cut_pool=policy)
+    report = model.solve_report
+    print(report.rounds, report.cuts_retained, report.cuts_discarded,
+          report.cuts_added, report.cut_pool_size)
+```
+
+Pass the policy on each call. The solver selects cuts newest first, subject to
+both `max_per_atom` and the overall `max_retained`. Each defaults to unlimited.
+Use `max_retained=0` to clear scenario cuts while reusing compiled constraints
+and prepared oracles. Limits apply at the start of the call. All cuts added
+within that solve stay in the final master, so `cut_pool_size` can exceed the
+carryover limit. It equals `cuts_retained + cuts_added`. Pruning preserves base
+constraints and compiled counterparts, including those installed by recovery.
+Every successful solve still checks all original atoms and master constraints.
+`solve_master()` leaves the pool alone.
+
+Set `deduplicate=True` to remove repeated scenarios at entry and skip building
+cuts for identical points of the same atom during the solve. Nearby points
+remain distinct. Entry removals count toward `cuts_discarded`. The report
+counts suppressed proposals in `duplicates_skipped`. If all violations repeat
+installed scenarios, the solver raises `RobustSolveError`. A discarded
+scenario can be installed again if it becomes relevant.
+
+### Certificate policy
+
 By default the compiler accepts only exact and upper-envelope certificates
 for `certified_model="original"`. Other scopes require an explicit name in
 `acceptable_models`, for example
@@ -173,6 +210,8 @@ print(model.solve_report.oracle_stats)  # calls, iterations, seconds per atom
 and `constraint_check_seconds` are disjoint wall-clock phases. The remaining
 time is available as `timing.overhead_seconds`. `solver_core_seconds` is a subset
 of master time, or `None` when any solver call omits it.
+`cut_build_seconds` includes pool selection, duplicate checks and master
+rebuilds for cuts.
 `final_verification_seconds` is the terminal oracle pass plus the master
 constraint check: it overlaps oracle/check time and must not be added again.
 Compilation's nominal solve and screening oracle times are subsets of its total.
@@ -191,7 +230,9 @@ The benchmark includes cold preparation, screening, repeated parameter updates,
 recovery, and final verification. It retains failed trials in JSON, records
 source/package provenance, and reports objective and solution gaps against full
 compilation. See [the public solver benchmark notes](docs/HybridBenchmark.md)
-for methodology and the measured cache comparison.
+for methodology and the measured cache comparison. Use
+[`--compare-cut-pools`](docs/HybridBenchmark.md#comparing-cut-retention)
+to measure the cost of retaining all, one per atom, or zero cuts between solves.
 
 Run the ellipsoid support benchmark:
 

@@ -22,6 +22,7 @@ import numpy as np
 
 from residopt import (
     BudgetSupportAtom,
+    CutPoolPolicy,
     EllipsoidSupportAtom,
     QuadraticEllipsoidAtom,
     ResidualCompiler,
@@ -57,6 +58,12 @@ CASES = {
     "recovery": (Case("unbounded_nominal", "quadratic", 1, 1, 1, 301, True),),
 }
 STRATEGIES = ("full", "oracle", "hybrid")
+KEEP_ALL = CutPoolPolicy()
+CUT_POOL_STRATEGIES = {
+    "oracle": KEEP_ALL,
+    "oracle_latest": CutPoolPolicy(max_per_atom=1),
+    "oracle_reset": CutPoolPolicy(max_retained=0),
+}
 
 
 def instance_data(
@@ -177,6 +184,9 @@ def run_trial(
     solver: str,
     tolerance: float,
 ) -> dict:
+    if strategy not in STRATEGIES and strategy not in CUT_POOL_STRATEGIES:
+        raise ValueError(f"unknown strategy {strategy!r}")
+    cut_pool = CUT_POOL_STRATEGIES.get(strategy, KEEP_ALL)
     started = time.perf_counter()
     atoms = make_atoms(specifications)
     x = cp.Variable(case.p, name="x")
@@ -197,6 +207,7 @@ def run_trial(
         case=case.name,
         family=case.family,
         strategy=strategy,
+        cut_pool=asdict(cut_pool),
         repeat=repeat,
         seed=case.seed,
         p=case.p,
@@ -211,6 +222,7 @@ def run_trial(
         objectives=[],
         solutions=[],
         build_seconds=0.0,
+        warm_seconds=None,
     )
     try:
         compile_args = dict(
@@ -231,11 +243,18 @@ def run_trial(
         row["initial_compiled"] = sum(
             c.strategy is Strategy.COMPILE for c in model.certificates
         )
-        for value in targets:
+        warm_started = None
+        for index, value in enumerate(targets):
+            if index == 1:
+                warm_started = time.perf_counter()
             target.value = value
             try:
                 objective_value = model.solve(
-                    solver=solver, robust_tolerance=tolerance, max_rounds=100, **options
+                    solver=solver,
+                    robust_tolerance=tolerance,
+                    max_rounds=100,
+                    cut_pool=cut_pool,
+                    **options,
                 )
             except RobustSolveError as exc:
                 row["solves"].append(asdict(exc.report))
@@ -243,6 +262,8 @@ def run_trial(
             row["solves"].append(asdict(model.solve_report))
             row["objectives"].append(objective_value)
             row["solutions"].append(x.value.tolist())
+        if warm_started is not None:
+            row["warm_seconds"] = time.perf_counter() - warm_started
         row["verified"] = all(
             report["status"] == "verified" for report in row["solves"]
         )
@@ -281,7 +302,7 @@ def add_agreement_checks(rows: list[dict]) -> None:
 def summarize(rows: list[dict]) -> list[dict]:
     output = []
     for case in sorted({row["case"] for row in rows}):
-        for strategy in STRATEGIES:
+        for strategy in dict.fromkeys(r["strategy"] for r in rows):
             group = [r for r in rows if r["case"] == case and r["strategy"] == strategy]
             good = [r for r in group if r["verified"]]
             if not group:
@@ -294,12 +315,21 @@ def summarize(rows: list[dict]) -> list[dict]:
             )
             for key in (
                 "total_seconds",
+                "warm_seconds",
                 "build_seconds",
                 "max_objective_gap",
                 "max_solution_gap",
             ):
                 values = [r[key] for r in good if r[key] is not None]
                 summary[key] = statistics.median(values) if values else None
+            for key in ("rounds", "cuts_added", "cuts_discarded", "duplicates_skipped"):
+                totals = [sum(s[key] for s in r["solves"]) for r in good]
+                summary[key] = statistics.median(totals) if totals else None
+            peaks = [
+                max(s["cuts_retained"] + s["cuts_added"] for s in r["solves"])
+                for r in good
+            ]
+            summary["peak_cut_pool"] = statistics.median(peaks) if peaks else None
             summary["oracle_seconds"] = (
                 statistics.median(
                     [
@@ -371,14 +401,22 @@ def provenance() -> dict:
 
 
 def run_suite(
-    cases, *, repeats=3, workload_size=3, solver="CLARABEL", tolerance=1e-5
+    cases,
+    *,
+    repeats=3,
+    workload_size=3,
+    solver="CLARABEL",
+    tolerance=1e-5,
+    compare_cut_pools=False,
 ) -> dict:
+    strategies = ("full", *CUT_POOL_STRATEGIES) if compare_cut_pools else STRATEGIES
     rows = []
     for case in cases:
         specifications, targets = instance_data(case, workload_size)
         for repeat in range(repeats):
             # Rotate the execution order to reduce a fixed warmup-order advantage.
-            for strategy in STRATEGIES[repeat % 3 :] + STRATEGIES[: repeat % 3]:
+            offset = repeat % len(strategies)
+            for strategy in strategies[offset:] + strategies[:offset]:
                 rows.append(
                     run_trial(
                         case,
@@ -392,7 +430,7 @@ def run_suite(
                 )
     add_agreement_checks(rows)
     return dict(
-        schema_version=2,
+        schema_version=3,
         generator="independent-target-and-atom-streams",
         metadata=provenance(),
         solver=solver,
@@ -408,6 +446,11 @@ def main() -> None:
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--workload-size", type=int, default=3)
     parser.add_argument("--solver", default="CLARABEL")
+    parser.add_argument(
+        "--compare-cut-pools",
+        action="store_true",
+        help="Compare all, latest per atom and zero carried cuts against full compilation",
+    )
     parser.add_argument("--output", type=Path)
     parser.add_argument("--tag", default="")
     args = parser.parse_args()
@@ -422,7 +465,11 @@ def main() -> None:
     if not cases:
         parser.error("no matching cases")
     result = run_suite(
-        cases, repeats=args.repeat, workload_size=args.workload_size, solver=args.solver
+        cases,
+        repeats=args.repeat,
+        workload_size=args.workload_size,
+        solver=args.solver,
+        compare_cut_pools=args.compare_cut_pools,
     )
     result["tag"] = args.tag
     if args.output:
@@ -431,7 +478,11 @@ def main() -> None:
     for row in result["summary"]:
         total, oracle = row["total_seconds"], row["oracle_seconds"]
         print(
-            f"{row['case']:22s} {row['strategy']:6s} verified={row['verified_trials']}/{row['trials']} total={total if total is not None else float('nan'):.4f}s oracle+screen={oracle if oracle is not None else float('nan'):.4f}s"
+            f"{row['case']:22s} {row['strategy']:13s} "
+            f"verified={row['verified_trials']}/{row['trials']} "
+            f"total={total if total is not None else float('nan'):.4f}s "
+            f"oracle+screen={oracle if oracle is not None else float('nan'):.4f}s "
+            f"peak_cuts={row['peak_cut_pool']}"
         )
     failures = [row for row in result["rows"] if not row["verified"]]
     for row in failures:

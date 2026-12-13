@@ -18,6 +18,7 @@ from .cost import (
     choose_strategy,
     compilation_exclusion,
 )
+from .cut_pool import CutPoolPolicy, Scenario, ScenarioKey, select_cuts
 from .diagnostics import CompilationTiming, OracleStats, SolveTiming
 from .oracles import OracleResult, checked_result
 from .validation import nonnegative_scalar, positive_integer, positive_scalar
@@ -56,6 +57,14 @@ class SolveReport:
     timing: SolveTiming = field(default_factory=SolveTiming)
     oracle_stats: tuple[OracleStats, ...] = ()
     compiled_models: tuple[str, ...] = ()
+    cuts_retained: int = 0
+    cuts_discarded: int = 0
+    duplicates_skipped: int = 0
+
+    @property
+    def cut_pool_size(self) -> int:
+        """Installed scenario cuts in the final master of this solve."""
+        return self.cuts_retained + self.cuts_added
 
     @property
     def robust_feasible(self) -> bool:
@@ -89,6 +98,9 @@ class CompiledModel:
     x: cp.Variable | None = None
     screening_status: str | None = None
     _recovery_plans: tuple[AtomDescription, ...] = field(default=(), repr=False)
+    # Only scenario cuts have entries. Recovery can append permanent
+    # counterparts after cuts, so the pool need not be a contiguous suffix.
+    _cuts: dict[int, Scenario] = field(default_factory=dict, init=False, repr=False)
     solve_report: SolveReport | None = field(default=None, init=False)
     compilation_timing: CompilationTiming = field(
         default_factory=CompilationTiming, init=False
@@ -128,6 +140,34 @@ class CompiledModel:
         self.solve_report = None
         return float(self.problem.solve(**kwargs))
 
+    def _retain_cuts(self, policy: CutPoolPolicy) -> set[ScenarioKey]:
+        discard, seen = select_cuts(self._cuts, policy)
+        if not discard:
+            return seen  # Preserve CVXPY's cached master when nothing changed.
+        constraints = []
+        cuts = {}
+        for index, constraint in enumerate(self.problem.constraints):
+            if index in discard:
+                continue
+            if index in self._cuts:
+                cuts[len(constraints)] = self._cuts[index]
+            constraints.append(constraint)
+        self.problem = cp.Problem(self.problem.objective, constraints)
+        self.constraints = constraints
+        self._cuts = cuts
+        return seen
+
+    def _install_cuts(self, pending: list[tuple[Scenario, Any]]) -> None:
+        """Publish the new constraints and their positions only after CVXPY accepts them."""
+        constraints = self.problem.constraints
+        start = len(constraints)
+        constraints.extend(cut for _, cut in pending)
+        problem = cp.Problem(self.problem.objective, constraints)
+        for index, (scenario, _) in enumerate(pending, start=start):
+            self._cuts[index] = scenario
+        self.problem = problem
+        self.constraints = problem.constraints
+
     def _recover_unbounded_master(self) -> tuple[str, ...]:
         """Install eligible exact counterparts, committing only a complete plan.
 
@@ -136,7 +176,7 @@ class CompiledModel:
         eligibility, introduce envelopes, or add artificial decision bounds.
         """
         atoms_by_id = {atom.atom_id: atom for atom in self.oracle_atoms}
-        constraints = list(self.constraints)
+        constraints = self.problem.constraints
         variables = dict(self.variables)
         recovered = []
         for description in self._recovery_plans:
@@ -195,6 +235,7 @@ class CompiledModel:
         oracle_tolerance: float | None = None,
         max_rounds: int = 100,
         recover_unbounded: bool = True,
+        cut_pool: CutPoolPolicy = CutPoolPolicy(),
         **kwargs: Any,
     ) -> float:
         """Solve, add violated oracle cuts, and verify every original atom.
@@ -205,12 +246,18 @@ class CompiledModel:
         atoms, subject to the compiler's label policy and cone-size cap. Set
         recover_unbounded=False to disable this fallback. Each solve attempt,
         including an unbounded attempt, counts toward max_rounds.
+
+        By default all scenario cuts persist. Pass a CutPoolPolicy to limit
+        carryover at entry or suppress duplicate scenarios. The final master
+        retains every cut installed during this call until the next solve.
         """
         self.solve_report = None
         robust_tolerance = positive_scalar(robust_tolerance, "robust_tolerance")
         max_rounds = positive_integer(max_rounds, "max_rounds")
         if not isinstance(recover_unbounded, bool):
             raise ValueError("recover_unbounded must be a boolean")
+        if not isinstance(cut_pool, CutPoolPolicy):
+            raise TypeError("cut_pool must be a CutPoolPolicy")
         inner = (
             robust_tolerance * 0.1
             if oracle_tolerance is None
@@ -223,7 +270,7 @@ class CompiledModel:
                 "verified solve requires the original atoms and decision variable; use ResidualCompiler"
             )
         oracle_ids = {atom.atom_id for atom in self.oracle_atoms}
-        cuts_added = 0
+        duplicates_skipped = 0
         checks: list[ResidualCheck] = []
         objective: float | None = None
         recovered_atoms: tuple[str, ...] = ()
@@ -252,16 +299,26 @@ class CompiledModel:
             finally:
                 phases[phase] += perf_counter() - started
 
+        initial_size = len(self._cuts)
+        seen: set[ScenarioKey] = set()
+        if cut_pool._needs_selection(initial_size):
+            with measure("cut_build_seconds"):
+                seen = self._retain_cuts(cut_pool)
+        cuts_retained = len(self._cuts)
+
         def report(status: str, round_number: int) -> SolveReport:
             self.solve_report = SolveReport(
                 status,
                 master_status,
                 objective,
                 round_number,
-                cuts_added,
+                len(self._cuts) - cuts_retained,
                 robust_tolerance,
                 tuple(checks),
                 recovered_atoms,
+                cuts_retained=cuts_retained,
+                cuts_discarded=initial_size - cuts_retained,
+                duplicates_skipped=duplicates_skipped,
                 timing=SolveTiming(
                     total_seconds=perf_counter() - solve_started,
                     solver_core_seconds=solver_core_seconds,
@@ -364,7 +421,8 @@ class CompiledModel:
                     round_number,
                 )
             objective = float(value)
-            new_cuts: list[Any] = []
+            new_cuts: list[tuple[Scenario, Any]] = []
+            violated = False
             for atom in self.atoms:
                 try:
                     tolerance = inner
@@ -392,8 +450,19 @@ class CompiledModel:
                             f"atom {atom.atom_id!r} could not be verified at tolerance {robust_tolerance:g}",
                             round_number,
                         )
+                    violated = True
                     with measure("cut_build_seconds"):
-                        new_cuts.append(atom.scenario_cut(self.x, result.point))
+                        scenario = Scenario(atom.atom_id, result.point)
+                        if cut_pool.deduplicate:
+                            key = scenario.key()
+                            if key in seen:
+                                duplicates_skipped += 1
+                                continue
+                            seen.add(key)
+                        if round_number == max_rounds:
+                            continue
+                        cut = atom.scenario_cut(self.x, result.point)
+                        new_cuts.append((scenario, cut))
                 except RobustSolveError:
                     raise
                 except (
@@ -408,7 +477,7 @@ class CompiledModel:
                         f"oracle for {atom.atom_id!r}: {exc}",
                         round_number,
                     )
-            if not new_cuts:
+            if not violated:
                 # Check the master constraints too: an inaccurate solver must
                 # not certify a point that violates a non-robust base constraint.
                 try:
@@ -437,10 +506,21 @@ class CompiledModel:
                 report("verified", round_number)
                 return objective
             if round_number < max_rounds:
-                with measure("cut_build_seconds"):
-                    self.constraints.extend(new_cuts)
-                    cuts_added += len(new_cuts)
-                    self.problem = cp.Problem(self.problem.objective, self.constraints)
+                if not new_cuts:
+                    fail(
+                        "verification_failed",
+                        "all violated scenarios already have cuts in the master",
+                        round_number,
+                    )
+                try:
+                    with measure("cut_build_seconds"):
+                        self._install_cuts(new_cuts)
+                except (TypeError, ValueError, RuntimeError) as exc:
+                    fail(
+                        "cut_error",
+                        f"could not install scenario cuts: {exc}",
+                        round_number,
+                    )
         fail(
             "iteration_limit",
             f"robust solve reached max_rounds={max_rounds} without verification",

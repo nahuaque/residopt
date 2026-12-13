@@ -17,7 +17,7 @@ Use `--suite smoke`, `--suite scale`, or `--suite recovery` for a subset;
 `--solver` selects the CVXPY solver; it must support the cones required by the
 chosen cases and any recovery. The recorded comparison uses CLARABEL.
 
-The three strategies are:
+The default comparison uses three strategies.
 
 - **full**: force exact compilation of every atom.
 - **oracle**: initially defer every atom and add scenario cuts.
@@ -37,12 +37,12 @@ model, cuts, and prepared oracle data are reused within a trial's parameter
 workload. Screening runs once. Repeats start fresh, and execution order rotates
 across strategies. Timing trials run sequentially.
 
-Schema version 2 uses separate random streams for targets and atom data.
+Since schema version 2, separate random streams generate targets and atom data.
 Increasing `--workload-size` preserves every atom and all earlier targets.
 The JSON records the generator as `independent-target-and-atom-streams`.
 The historical comparisons below used version 1 with a fixed workload of
 three. Its single random stream generated different atom data when the
-workload length changed. Rerun both sides under version 2 for new comparisons.
+workload length changed. Rerun both sides with the same generator for new comparisons.
 
 JSON contains raw solve reports, objective/solution gaps against the verified
 full-compilation reference, phase timings, oracle counters, package versions,
@@ -52,6 +52,57 @@ the failure count. Timing medians include successful trials only; a group with
 no successes has null medians. Agreement gaps are diagnostics, separate from
 the feasibility verification that determines trial success.
 
+## Comparing cut retention
+
+```bash
+uv run python benchmarks/hybrid_solver.py --compare-cut-pools --suite all --repeat 4 --workload-size 20 --output tmp/benchmarks/pool-final.json
+```
+
+This comparison keeps full compilation as the reference and runs three
+initially deferred strategies. `oracle` retains all cuts, `oracle_latest`
+keeps the newest one per atom, and `oracle_reset` clears all scenario cuts
+at the next solve. All three reuse prepared atoms and leave duplicate
+suppression off to isolate retention. Every arm verifies the original atoms
+and master constraints. Four repeats put each strategy first once per case.
+
+Schema version 3 records the policy and each solve's retained, discarded,
+added and skipped duplicate counts. `peak_cut_pool` is the maximum of
+`cuts_retained + cuts_added` across a trial's solves. New cuts stay until the
+next call, so even the reset strategy can have a large peak. `warm_seconds`
+measures the complete sequence after the first solve, including parameter
+updates and report capture. It is null for a single solve or an incomplete
+trial. Summary counts for rounds, additions, discards and skipped duplicates
+are medians of trial totals.
+
+### Local results on December 13, 2026
+
+The table gives median milliseconds per 20-solve workload including cold
+setup, plus peak scenario counts for the two retention policies. The run used
+Python 3.13.1, CVXPY 1.9.2 and CLARABEL 0.11.1 on macOS arm64.
+
+| Case | Full | All | Latest | Reset | Peak with all | Peak with latest |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ellipsoid, d=8 | 35.7 | 24.3 | 24.1 | 143.8 | 7 | 7 |
+| Quadratic, d=8 | 207.1 | 107.5 | 227.8 | 484.2 | 27 | 12 |
+| Mixed, d=8 | 196.1 | 35.0 | 48.9 | 196.9 | 8 | 7 |
+| Ellipsoid, d=64 | 1044.0 | 887.4 | 479.8 | 635.7 | 228 | 36 |
+| Quadratic, d=24 | 9298.1 | 1403.3 | 581.1 | 706.3 | 171 | 24 |
+| Mixed, d=24 | 6577.3 | 561.9 | 424.3 | 620.8 | 98 | 17 |
+| Unbounded nominal | 15.9 | 16.6 | 16.1 | 16.4 | 0 | 0 |
+
+All 112 trials verified all 2,240 solves. The largest residual upper bound
+was `9.94e-6` at tolerance `1e-5`. Across all comparisons with full compilation,
+the largest absolute objective gap was `2.09e-5` and the largest Euclidean
+solution gap was `2.35e-3`.
+
+Keeping the newest cut per atom reduced wall time by 46% on the large
+ellipsoid, 59% on the large quadratic and 24% on the large mixed case.
+Smaller masters outweighed the extra solver calls on those workloads.
+On the small quadratic, rounds rose from 34 to 64 and wall time more than
+doubled. The small mixed case also slowed down. Each case uses a single
+seeded problem, so these results support testing retention on the intended
+workload. The public solver continues to retain all cuts by default.
+
 ## Reading the timings
 
 `CompiledModel.compilation_timing` covers the compiler call. Its nominal solve
@@ -59,7 +110,7 @@ and screening oracle times are subsets of its total. A trial's `build_seconds`
 also includes constructing the atoms, objective, and compiler.
 
 `SolveReport.timing` records disjoint wall-clock phases for master solves,
-oracles, cut construction/model rebuilds, recovery compilation, and master
+oracles, cut selection and construction including master rebuilds, recovery compilation, and master
 constraint checks. `overhead_seconds` is the remaining solve time. Two diagnostic
 fields overlap those phases:
 
@@ -96,7 +147,7 @@ silently becoming inconsistent with an atom's source data.
 
 ## Verification follow-up on December 13, 2026
 
-The command above was run locally on commit `5abb329` and again with the
+The default three-strategy command was run locally on commit `5abb329` and again with the
 revised checks. Both runs verified all 63 trials (189 solves), added 336 cuts
 and reported a maximum residual upper bound of `9.06e-6` at tolerance `1e-5`.
 The largest absolute change in a paired objective was `6.22e-15`.

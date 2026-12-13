@@ -12,6 +12,7 @@ from .validation import (
     finite_array,
     finite_scalar,
     immutable_array,
+    nonnegative_integer,
     positive_integer,
     positive_scalar,
 )
@@ -39,15 +40,10 @@ class OracleResult:
             raise ValueError(
                 "oracle upper bound must be at least its scenario residual"
             )
-        if (
-            isinstance(self.iterations, (bool, np.bool_))
-            or not isinstance(self.iterations, (int, np.integer))
-            or self.iterations < 0
-        ):
-            raise ValueError("oracle iterations must be a nonnegative integer")
+        iterations = nonnegative_integer(self.iterations, "oracle iterations")
         object.__setattr__(self, "residual", residual)
         object.__setattr__(self, "upper_bound", upper)
-        object.__setattr__(self, "iterations", int(self.iterations))
+        object.__setattr__(self, "iterations", iterations)
         point = finite_array(self.point, "oracle point", 1)
         object.__setattr__(self, "point", immutable_array(point))
 

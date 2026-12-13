@@ -138,3 +138,34 @@ def test_cli_writes_failed_trials_before_exiting(tmp_path, monkeypatch, capsys):
     assert len(result["rows"]) == 3
     assert all(not row["verified"] and row["error"] for row in result["rows"])
     assert capsys.readouterr().out.count("FAILED unbounded_nominal") == 3
+
+
+def test_cut_pool_comparison_rotates_fresh_verified_workloads_and_counts_cuts():
+    case = Case("tiny", "ellipsoid", 1, 2, 2, 987)
+    result = run_suite([case], repeats=2, workload_size=3, compare_cut_pools=True)
+    names = ["full", "oracle", "oracle_latest", "oracle_reset"]
+    assert [r["strategy"] for r in result["rows"]] == names + names[1:] + names[:1]
+    assert result["schema_version"] == 3
+    for row in result["rows"]:
+        assert row["verified"] and row["max_objective_gap"] < 1e-4
+        assert 0 < row["warm_seconds"] < row["total_seconds"]
+        pool_size = 0
+        for report in row["solves"]:
+            assert report["cuts_retained"] + report["cuts_discarded"] == pool_size
+            pool_size = report["cuts_retained"] + report["cuts_added"]
+            assert len(report["checks"]) == case.m
+            if row["strategy"] == "oracle_reset":
+                assert row["cut_pool"]["max_retained"] == 0
+                assert report["cuts_retained"] == 0
+            elif row["strategy"] == "oracle_latest":
+                assert row["cut_pool"]["max_per_atom"] == 1
+                assert report["cuts_retained"] <= case.m
+            else:
+                assert report["cuts_discarded"] == 0
+    full, oracle, latest, reset = result["summary"]
+    assert full["peak_cut_pool"] == 0
+    assert oracle["peak_cut_pool"] == latest["peak_cut_pool"] == 1
+    assert reset["cuts_discarded"] == 2
+    assert reset["cuts_added"] == 3
+    assert reset["rounds"] > oracle["rounds"]
+    json.dumps(result, allow_nan=False)
