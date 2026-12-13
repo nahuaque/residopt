@@ -623,6 +623,8 @@ basis. The largest gains over screening came on wide, crowded repeated LPs.
 Screening alone beat the selector on all ten single-solve cases. When you
 already know that many wide rows will bind repeatedly, starting directly
 with adaptive promotion can save the nominal solve.
+The [robust LP research assessment](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/budget/research.md)
+examines when continuing to promote rows after the first solve pays off.
 
 ### Quadratic ellipsoid formulations
 

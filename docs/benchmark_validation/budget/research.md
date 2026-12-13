@@ -5,18 +5,44 @@
 > lower end-to-end computational cost while preserving the original robustness
 > guarantee?
 
-**Yes for some workloads.** At revision `3a2f26b`, Residopt can compile
-individual budget rows, defer others to separation and later replace their
-cuts with exact LP counterparts. In the repeated product mixes below, the
-selector came close to the fastest measured plan. But every promotion it
-made happened during the first solve. Reusing the resulting formulation
-accounts for much of the evidence. A separate experiment found that
-continuing to promote after the first solve helped in a narrow regime and
-cost time overall when each promotion required rebuilding the native LP.
-The [incremental HiGHS follow-up](README.md#incremental-highs-promotion)
-finds a benefit from continued promotion on some longer sequences.
-The [cross-family study](families.md) finds no consistent additional
-speedup from using the cost estimator to decide which rows to promote.
+**Yes for some repeated budgeted LPs.** The clearest result is that the
+cost of changing the native LP can reverse the decision to keep adapting.
+Across 54 product-mix sequences, allowing further promotions after solve
+one cost **33.8% more** than freezing promotions when HiGHS rebuilt the
+LP. With in-place insertion it cost **7.9% less**. Both comparisons use
+paired geometric means and hold the first solve fixed within each pair.
+
+## What the evidence supports
+
+| Question | Finding through revision `01dc5b9` |
+| --- | --- |
+| Can the compiler revise individual rows safely? | Yes, for the [exact budget templates](#what-the-guarantee-covers). A row can move permanently from scenario cuts to an exact LP counterpart. |
+| Can it choose a useful initial plan? | On [70 repeated product mixes](#repeated-solves-only) the selector took 1.05× the fastest measured candidate by geometric mean. All 500 selector promotions happened during solve one. |
+| Does continued revision pay? | [Sometimes](#what-changes-with-incremental-promotion). With insertion, continued promotion won 35 of 54 pairs. Mixed widths still favored freezing. |
+| Does forecasting the savings improve on a simple rule? | [No consistent speedup](#does-estimating-avoided-master-solves-help) over promoting each eligible row on its second violation, with no batch limit. |
+| Does revision beat the best fixed choice across families? | Open. The latest blending, routing and staffing studies timed only policies that can promote rows. |
+
+**Research priority.** Compare adaptive and fixed enforcement on the
+same inputs [before refining the predictor further](#next-experiment).
+The evidence so far comes from synthetic continuous LPs on one machine.
+Performance on industrial workloads and the separate contribution of
+richer certificate labels remain open questions.
+
+## Research contribution
+
+[Bertsimas, Dunning and Lubin](https://optimization-online.org/2014/04/4336/)
+found that the relative performance of reformulation and cutting planes
+varies across problems with polyhedral uncertainty. They also ran the two
+methods in parallel. [JuMPeR](https://jumper.readthedocs.io/en/latest/jumper.html#oracles)
+already lets users assign oracles to individual constraints for initial
+reformulation and subsequent cut generation.
+
+The research question for Residopt is how to manage a robust formulation
+over a sequence of solves. Certificates determine which rewrites are
+admissible. The compiler can mix enforcement methods within one master,
+retain cuts across updates and use observed violations to revise individual
+rows. The experiments isolate how the cost of updating that master changes
+the value of revision. Hybrid solving itself has clear precedents.
 
 ## What the guarantee covers
 
@@ -132,15 +158,12 @@ checks. These are synthetic data from one machine. Different margin ranges
 can share an initial problem. Repetitions measure timing noise on the
 same instances.
 
-## Next hypothesis
+## Estimating the cost of rebuilding
 
-Promote a batch only when the expected separation work avoided over the
-remaining solves exceeds the incremental cost of the expanded LP, the row
-rewrites and **one shared rebuild**. Count a shared separation round only
-once. Charge final verification under either strategy. Test the rule against
-freezing, one batch and unlimited batches, varying the remaining horizon
-and the persistence of bottlenecks. Hold out problem families such as
-blending and routing before drawing broader conclusions.
+The first cost rule asked whether the expected separation work avoided
+over the remaining solves justified the expanded LP, the row rewrites
+and **one shared rebuild** per batch. Final verification applies under
+either strategy.
 
 The [follow-up benchmark](README.md#cost-aware-promotion) tests the first
 version of this policy on fresh product mixes. It avoided most later
@@ -158,13 +181,28 @@ adaptation remains an open question.
 A [paired experiment](README.md#incremental-highs-promotion) repeated
 the freeze comparison with 54 new 18-solve sequences. The unlimited
 policy made the same first-solve promotions as its frozen control for
-each backend mode. Continuing after solve one cost 33.8% more time
-with rebuilding and saved 7.9% with incremental insertion, by paired
-geometric mean. The gain was strongest on uniform-width rows. Mixed
-widths still cost 1.4% more than freezing.
+each backend mode. The table shows the change in end-to-end time from
+continuing promotion, relative to freezing, by paired geometric mean.
+Negative values mean continued promotion was faster.
 
-The cost-aware policy and unlimited promotion were within 0.5% of
-each other with insertion on these product mixes.
+| Product mix | Rebuild | Insert in place | Continued wins with insertion |
+| --- | ---: | ---: | ---: |
+| Crowded, widths 6 and 44 | +72.8% | +1.4% | 5/18 |
+| Crowded, width 12 | +57.4% | −8.7% | 15/18 |
+| Few bottlenecks, width 12 | −12.0% | −15.6% | 15/18 |
+| **All** | **+33.8%** | **−7.9%** | **35/54** |
+
+The median saving with insertion was **2.7%** across the 54
+[pairs](incremental.csv). The clearest reversal occurred on crowded
+uniform-width problems. With few bottlenecks, only six sequences had
+later promotions. The other twelve measure timing variation. Each
+policy ran once per input.
+
+Holding the unlimited policy fixed isolates a different effect.
+Replacing rebuilds with insertion and basis reuse or repair saved
+**35.9%** by paired geometric mean and won all 54 comparisons. With
+insertion, cost-aware and unlimited promotion were within 0.5% of each
+other on these product mixes.
 
 ## Does the cost estimate transfer to other families?
 
@@ -182,8 +220,20 @@ The [direct estimate and replay study](master_solves.md) compared three
 policies on 192 fresh sequences. Estimating shared separation rounds
 closed 87.8% of the previous rule's excess master solves relative to
 unlimited incremental promotion. The new rule took 0.84% less time than
-the previous one and 0.33% more than unlimited promotion. Its largest
-gain was on blends with large price changes.
+the previous one and 0.33% more than unlimited promotion. The paired
+95% bootstrap interval for the latter time ratio was 0.9994–1.0069.
+Its largest gain over the previous rule was on blends with large price
+changes.
+
+| Policy | Master solves | Promotion batches | Sum of median sequence times |
+| --- | ---: | ---: | ---: |
+| Unlimited incremental | 27,510 | 4,890 | 14.62 s |
+| Cost-aware with repeat estimates | 31,549 | 2,972 | 15.31 s |
+| Cost-aware with avoided master estimates | 28,002 | 4,278 | 14.74 s |
+
+Counts include all six repetitions per policy. The 192 sequences come
+from 96 starting LPs, each with two update sizes. All 62,208 timed solves
+and 3,456 reference solves passed the checks at tolerance 1e-6.
 
 The replay isolated one proposed batch on each of 132 eligible sequences.
 It saved future master solves in 73 and increased their number in six.
@@ -192,9 +242,119 @@ examples. Unlimited incremental promotion remains a useful baseline.
 These trials leave open whether revision beats fixed strategies in
 these additional families.
 
+### How much could better selection save?
+
+Across the [initial sample](master_solves.csv) and
+[replication](master_solves_replication.csv), the direct estimator was
+more than 5% faster than unlimited promotion on **4** sequences, within
+5% on **176**, and more than 5% slower on **12**. The 5% band describes
+the observed differences. It was chosen after the experiment.
+
+Even choosing the fastest of the three policies in hindsight for each
+sequence would have saved **2.1%** against unlimited promotion by geometric
+mean. This assumes free selection and includes timing noise. The bound
+applies only to choosing among the three observed median times on each
+sequence. Other policies, including fixed formulations, could do better.
+
+## Next experiment
+
+**When does continued revision beat a good initial formulation?** Run a
+common comparison on fresh product-mix, blending, routing and staffing
+instances. In the latest cross-family experiment the full LP supplied
+untimed reference objectives. Time the compiler's fully batched LP as a
+competitor and keep the independent reference outside the timer.
+
+| Policy | What it tests |
+| --- | --- |
+| Full batched LP | Cost of compiling every eligible row up front |
+| Retained cuts | Value of reusing scenarios without promotion |
+| Nominal screening | Value of choosing a fixed split from initial activity |
+| Static width threshold | Value of a simple fixed split based on row size |
+| One promotion batch | Value of a single opportunity to revise |
+| Freeze after solve one | Value of retaining the unlimited policy's first formulation |
+| Unlimited incremental promotion | Value of continued revision on the second violation |
+| Cost-aware promotion | Additional value of estimating avoided master solves |
+
+Fix thresholds on separate pilot inputs. Use the same persistent HiGHS
+settings, incremental insertion, batched verification and cut retention
+wherever applicable.
+Fixed splits may still add cuts. Match first-solve events for the frozen
+and unlimited policies. Give each policy a fresh model, repeat in balanced
+orders and include construction, screening, updates, decisions, solves and
+verification in elapsed time. Independently audit the original constraints
+and objective at 1e-6 for every update.
+
+Report paired time ratios and intervals by family, keeping updates from
+the same starting LP together when resampling. Compare unlimited promotion
+with freezing to isolate later revision, then compare it with each fixed
+strategy to assess practical value. Label the fastest fixed strategy per
+sequence as a hindsight reference. Also report master solves, LP rows and
+columns over time, peak memory and verification time.
+
+### Workload hypotheses to test
+
+A row that binds frequently may keep returning the same worst-case scenario.
+One retained cut can then suffice. A row that repeatedly needs new
+scenarios is a stronger candidate for promotion, especially if compiling
+it eliminates an entire separation round.
+
+| Workload property | Candidate strategy |
+| --- | --- |
+| Few inexpensive rows | Full compilation |
+| Many persistently slack rows | Screening or retained cuts |
+| Stable bottlenecks and recurring scenarios | Retained cuts |
+| Stable bottlenecks with changing scenarios | Early promotion |
+| Shifting bottlenecks with repeated new violations | Continued promotion |
+| Wide rows with occasional violations | Selective promotion |
+
+Vary horizon, row width, uncertainty budget, fraction of binding rows,
+persistence of bottlenecks and update size. Include gradual drift, abrupt
+changes and returning operating regimes. Measure whether permanently
+compiled rows grow costly after they stop binding before testing demotion.
+Finally, validate on externally sourced planning problems with realistic
+update sequences, such as production schedules or network allocations.
+
 ## Reproduce
 
-Run the [audit](../../../benchmarks/promotion_audit.py) in a source checkout
+From the repository root, recompute the exploratory comparisons from the
+saved measurements. The [pairing routine](../../../benchmarks/master_solves.py)
+checks the run order and verification fields and takes the median time per
+policy and sequence.
+
+```bash
+uv run --locked python - <<'PY'
+from collections import defaultdict
+from csv import DictReader
+from pathlib import Path
+from statistics import geometric_mean, median
+from benchmarks.master_solves import paired
+
+root = Path("docs/benchmark_validation/budget")
+times = defaultdict(dict)
+with (root / "incremental.csv").open(newline="") as stream:
+    for row in DictReader(stream):
+        if row["mode"] == "insert":
+            times[row["case"], row["seed"]][row["arm"]] = float(row["total_seconds"])
+ratios = [t["unlimited"] / t["frozen"] for t in times.values()]
+print("Continued wins and median saving", sum(r < 1 for r in ratios), 1 - median(ratios))
+
+runs = {}
+for replication, name in [(False, "master_solves.csv"), (True, "master_solves_replication.csv")]:
+    with (root / name).open(newline="") as stream:
+        runs.update(paired(DictReader(stream), replication=replication))
+ratios = [t["rounds"] / t["unlimited"] for t in runs.values()]
+print(
+    "Faster, within 5%, slower",
+    sum(r < 0.95 for r in ratios),
+    sum(0.95 <= r <= 1.05 for r in ratios),
+    sum(r > 1.05 for r in ratios),
+)
+best = geometric_mean(min(t.values()) / t["unlimited"] for t in runs.values())
+print("Hindsight saving", 1 - best)
+PY
+```
+
+Run the [promotion audit](../../../benchmarks/promotion_audit.py) in a source checkout
 with the locked development dependencies and fresh output paths. The trace
 checks exact agreement with the saved non-timing fields, so changes in
 solver versions or returned optima can cause a replay mismatch. The freeze

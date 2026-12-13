@@ -5,8 +5,9 @@ all twelve full LPs and all twelve screened plans. Screening with batching
 finished close to a hand-vectorized CVXPY LP. Each was faster on some
 instances. The [measurements](production.csv) are from one machine.
 
-See the [research assessment](research.md) for a comparison restricted
-to repeated workloads and a controlled test of promotion after solve one.
+The [research assessment](research.md) separates initial selection from
+later promotion and proposes a [comparison with fixed strategies](research.md#next-experiment)
+across four problem families.
 The [cross-family study](families.md) compares cost-aware and unlimited
 incremental promotion on blending, routing and shift coverage problems.
 The [follow-up study](master_solves.md) estimates avoided master solves
@@ -511,7 +512,7 @@ with insertion and 1.362 with rebuilding.
 | --- | ---: | ---: | ---: |
 | Crowded, widths 6 and 44 | 1.728 | 1.014 | 5/18 |
 | Crowded, width 12 | 1.574 | 0.913 | 15/18 |
-| Few bottlenecks, width 12 | 0.881 | 0.844 | 15/18 |
+| Few bottlenecks, width 12 | 0.880 | 0.844 | 15/18 |
 
 The clearest reversal was on crowded, uniform-width rows. Mixed widths
 still favored freezing slightly. With few bottlenecks only six sequences
