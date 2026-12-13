@@ -500,7 +500,7 @@ original elapsed-time rule, pass
 Inspect `model.solve_report.promotion_decisions` for the remaining horizon,
 per-row costs, shared update estimate, selected IDs and reason. Each
 estimate reports `cut_probability`, `repeat_solves` and `opportunities`.
-The probability is `None` on the first solve or when disabled. Decisions
+The default rule reports `None` on the first solve or when disabled. Decisions
 are proposals. `model.solve_report.promotions` records installed changes.
 
 This policy is experimental. See the [mixed-width comparison](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/budget/README.md#estimating-repeat-cuts).
@@ -511,6 +511,38 @@ time. Use that simpler rule as a baseline for your workload.
 With incremental HiGHS, [tests on blending, routing and staffing](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/budget/families.md)
 found no consistent speedup from the cost estimate. For repeated solves,
 compare it with `BudgetPromotionPolicy(max_batches=None, incremental_highs=True)`.
+
+### Estimating avoided master solves
+
+Several rows can add cuts in the same round. Promoting one of those rows
+may leave the number of master solves unchanged. To estimate how many
+future rounds a **batch** could avoid, enable the experimental option
+when building a repeated workload.
+
+```python
+compiler = ResidualCompiler(
+    expected_resolves=18,
+    budget_promotion=CostAwarePromotionPolicy(
+        incremental_highs=True, estimate_master_solves=True
+    ),
+)
+```
+
+Use the same model with `solve(backend="persistent_highs")` for each
+update. The estimator uses the default `estimate_recurrence=True`.
+It combines row activity and the number of cuts per active solve,
+discounts rounds still needed by other rows and compares the predicted
+time savings with the cost of expanding the LP. It leaves the original
+verification and promotion eligibility checks in place.
+
+Each entry in `solve_report.promotion_decisions` records
+`predicted_master_solves` for future separation under the current plan,
+`proposed_atoms` before the shared cost test, `avoided_master_solves`
+for that proposal and `seconds_per_round`. The forecast excludes the
+current solve and the first master required on every future update.
+The [timing and replay study](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/budget/master_solves.md)
+found that the rule reduced extra rounds relative to the previous
+cost estimate. Unlimited incremental promotion was slightly faster overall.
 
 ### Strategy selector for robust LPs
 

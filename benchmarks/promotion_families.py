@@ -164,10 +164,12 @@ def reference(data):
     return values
 
 
-def trial(arm, data):
+def trial(arm, data, *, trace=None):
     start = perf_counter()
-    if arm == "cost_aware":
-        policy = CostAwarePromotionPolicy(incremental_highs=True)
+    if arm in ("cost_aware", "rounds"):
+        policy = CostAwarePromotionPolicy(
+            incremental_highs=True, estimate_master_solves=arm == "rounds"
+        )
     elif arm == "unlimited":
         policy = BudgetPromotionPolicy(max_batches=None, incremental_highs=True)
     else:
@@ -220,7 +222,7 @@ def trial(arm, data):
             or {c.atom_id for c in r.checks} != names
         ):
             raise RuntimeError("incomplete verification")
-        if arm == "cost_aware":
+        if arm in ("cost_aware", "rounds"):
             selected = tuple(
                 name for d in r.promotion_decisions for name in d.selected_atoms
             )
@@ -253,6 +255,8 @@ def trial(arm, data):
         installed.update(r.promoted_atoms)
     if installed != names - {a.atom_id for a in model.oracle_atoms}:
         raise RuntimeError("inconsistent final formulation")
+    if trace is not None:
+        trace.extend(reports)
     return values, dict(
         arm=arm,
         solves=solves,

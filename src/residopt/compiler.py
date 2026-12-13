@@ -668,7 +668,9 @@ class CompiledModel:
                 history.observe_master(backend, master_seconds, rebuilt=rebuilt)
                 if previous_cuts:
                     history.observe_round(
-                        previous_cuts, separation_seconds + master_seconds
+                        previous_cuts,
+                        separation_seconds + master_seconds,
+                        master_seconds=master_seconds,
                     )
             new_cuts: list[tuple[Scenario, Any]] = []
             promote: set[str] = set()
@@ -789,7 +791,7 @@ class CompiledModel:
                     # Only rows still eligible after any promotions can
                     # generate another cost decision on a later update.
                     cut_ids.intersection_update(self._violation_counts.keys())
-                    history.finish_solve(cut_ids)
+                    history.finish_solve(cut_ids, deferred=oracle_ids)
                 report("verified", round_number)
                 return objective
             if round_number < max_rounds:
@@ -808,6 +810,8 @@ class CompiledModel:
                                     a.atom_id: a.uncertainty_dimension + 1
                                     for a, _ in candidates
                                 },
+                                other_cuts=tuple(s.atom_id for s, _ in new_cuts),
+                                deferred=oracle_ids,
                             )
                             decisions.append(decision)
                             promote.update(decision.selected_atoms)
@@ -844,6 +848,8 @@ class CompiledModel:
                     # Credit only cut-only rounds. Exclude rebuilds, retention
                     # and the terminal verification required under every plan.
                     rebuilt = bool(promote)
+                    if rebuilt and history.policy.estimate_master_solves:
+                        history.observe_mixed([s.atom_id for s, _ in new_cuts])
                     previous_cuts = [] if rebuilt else [s.atom_id for s, _ in new_cuts]
                     separation_seconds = (
                         phases["oracle_seconds"]

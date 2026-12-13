@@ -176,11 +176,21 @@ The cost-aware policy won 40 of 64 routing comparisons. It lost 31 of
 32 blending comparisons with large price changes, where it generated
 roughly twice as many cuts. The cost estimator remains experimental.
 
-These trials compare two ways to revise the formulation. They leave
-open whether revision beats fixed strategies in these additional
-families. For future experiments, keep unlimited incremental promotion
-as a baseline and measure how many extra master solves arise when the
-cost estimate defers a batch.
+## Does estimating avoided master solves help?
+
+The [direct estimate and replay study](master_solves.md) compared three
+policies on 192 fresh sequences. Estimating shared separation rounds
+closed 87.8% of the previous rule's excess master solves relative to
+unlimited incremental promotion. The new rule took 0.84% less time than
+the previous one and 0.33% more than unlimited promotion. Its largest
+gain was on blends with large price changes.
+
+The replay isolated one proposed batch on each of 132 eligible sequences.
+It saved future master solves in 73 and increased their number in six.
+The model underestimated large savings in some blends and staffing
+examples. Unlimited incremental promotion remains a useful baseline.
+These trials leave open whether revision beats fixed strategies in
+these additional families.
 
 ## Reproduce
 

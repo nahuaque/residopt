@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add opt-in `CostAwarePromotionPolicy(estimate_master_solves=True)`.
+  Estimate how many future separation rounds a batch could avoid and
+  report the forecast in `solve_report.promotion_decisions`. See the
+  [benchmark and replay study](docs/benchmark_validation/budget/master_solves.md).
 - Add opt-in `incremental_highs=True` to both budget promotion policies.
   Persistent HiGHS can retire cuts, insert permanent LP rows and auxiliary
   columns, and reuse or repair the simplex basis. Inspect native edits and

@@ -66,9 +66,9 @@ promoting. The number of cost-aware promotions varied across repetitions
 on 25 of the 192 sequences. The unlimited count was stable on all 192.
 
 Use unlimited incremental promotion as a baseline for similar repeated
-budget LPs. The next question is whether the policy can estimate the
-additional separation rounds that a batch avoids, especially on mixed-width
-blends. Keep these samples for diagnosis and test revisions on fresh inputs.
+budget LPs. The [follow-up study](master_solves.md) tests whether the policy
+can estimate the additional separation rounds that a batch avoids. It
+uses fresh inputs from these families.
 
 ## Method and validation
 

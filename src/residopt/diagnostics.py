@@ -28,7 +28,11 @@ class PromotionEstimate:
 
 @dataclass(frozen=True)
 class PromotionDecision:
-    """One cost comparison, before committing any changes to the master."""
+    """One cost comparison, before committing any changes to the master.
+
+    Optional master counts cover future separation rounds under the
+    current plan and the proposed batch, before the shared cost test.
+    """
 
     solve_number: int
     round_number: int
@@ -37,6 +41,10 @@ class PromotionDecision:
     rebuild_seconds: float
     selected_atoms: tuple[str, ...]
     reason: str
+    proposed_atoms: tuple[str, ...] = ()
+    predicted_master_solves: float | None = None
+    avoided_master_solves: float | None = None
+    seconds_per_round: float | None = None
 
 
 @dataclass(frozen=True)

@@ -47,6 +47,8 @@ class CostAwarePromotionPolicy(BudgetPromotionPolicy):
     The per-auxiliary rates are tunable heuristics
     for emitting the counterpart and carrying it in subsequent solves.
     Set estimate_recurrence=False to extrapolate elapsed time directly.
+    Set estimate_master_solves=True to price the expected reduction in
+    shared separation rounds using the row recurrence estimates.
     """
 
     max_batches: int | None = None
@@ -54,11 +56,16 @@ class CostAwarePromotionPolicy(BudgetPromotionPolicy):
     setup_seconds_per_auxiliary: float = 5e-6
     solve_seconds_per_auxiliary: float = 1e-6
     estimate_recurrence: bool = True
+    estimate_master_solves: bool = False
 
     def __post_init__(self) -> None:
         super().__post_init__()
         if not isinstance(self.estimate_recurrence, bool):
             raise ValueError("estimate_recurrence must be a boolean")
+        if not isinstance(self.estimate_master_solves, bool):
+            raise ValueError("estimate_master_solves must be a boolean")
+        if self.estimate_master_solves and not self.estimate_recurrence:
+            raise ValueError("estimate_master_solves requires estimate_recurrence")
         for name in (
             "rebuild_seconds",
             "setup_seconds_per_auxiliary",

@@ -9,6 +9,8 @@ See the [research assessment](research.md) for a comparison restricted
 to repeated workloads and a controlled test of promotion after solve one.
 The [cross-family study](families.md) compares cost-aware and unlimited
 incremental promotion on blending, routing and shift coverage problems.
+The [follow-up study](master_solves.md) estimates avoided master solves
+directly and tests individual promotion decisions by replay.
 
 ## Six consecutive solves
 
