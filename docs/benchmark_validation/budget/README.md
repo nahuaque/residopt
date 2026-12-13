@@ -5,6 +5,9 @@ all twelve full LPs and all twelve screened plans. Screening with batching
 finished close to a hand-vectorized CVXPY LP. Each was faster on some
 instances. The [measurements](production.csv) are from one machine.
 
+See the [research assessment](research.md) for a comparison restricted
+to repeated workloads and a controlled test of promotion after solve one.
+
 ## Six consecutive solves
 
 Median elapsed milliseconds across six seeds per case, including the first

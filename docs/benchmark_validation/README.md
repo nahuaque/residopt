@@ -11,6 +11,8 @@ when replacing cuts with exact LPs pays for rebuilding the native model.
 The [LP selector study](budget/README.md#lp-strategy-selection) compares
 the automatic plan against four fixed strategies across eight workloads,
 including a mix of narrow and wide rows.
+The [research assessment](budget/research.md) separates the savings from
+reusing a formulation from the effect of revising it after the first solve.
 
 ## 0.3.0 results
 
