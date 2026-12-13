@@ -15,12 +15,15 @@ class BudgetPromotion:
 
 @dataclass(frozen=True)
 class PromotionEstimate:
-    """Estimated future separation savings and LP cost for one eligible row."""
+    """Estimated costs and chance of a new cut per future solve, if modeled."""
 
     atom_id: str
     auxiliary_variables: int
     avoided_seconds: float
     expansion_seconds: float
+    cut_probability: float | None = None
+    repeat_solves: int = 0
+    opportunities: int = 0
 
 
 @dataclass(frozen=True)

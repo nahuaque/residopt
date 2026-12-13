@@ -94,3 +94,57 @@ def test_cost_comparison_audits_horizon_builds_and_freeze(monkeypatch):
             assert row["candidates"] >= row["decisions"] > 0
             assert row["promoted"] <= row["candidates"]
     assert np.ptp(values, axis=0).max() <= study.TOLERANCE
+
+
+def test_recurrence_audit_counts_future_solves_and_excludes_compiled_rows():
+    # The control promotes 2. Row 0 has a burst on update 2, then no new
+    # cuts. Row 1 receives two more cuts in a single future solve.
+    traces = {
+        "adaptive": [
+            (("2",), ("0", "1")),
+            ((), ("0", "1", "0", "0", "1")),
+            ((), ("0", "1", "0", "0", "1", "1", "1")),
+        ],
+        "recurrence": [((), ()), (("0", "1", "2"), ()), ((), ())],
+    }
+    rows = [
+        dict(arm="adaptive", later_promoted=0),
+        dict(arm="recurrence", later_promoted=3),
+    ]
+    study._audit_recurrence(rows, traces, np.ones((3, 5)))
+    control, treatment = rows
+    assert treatment["observable"] == 2 and treatment["no_future_cuts"] == 1
+    assert treatment["later_aux"] == 18
+    assert treatment["forecasts"] is None
+    assert control["forecasts"] == 2
+    assert control["empirical_error"] == 1
+    assert control["recurrence_error"] == pytest.approx(1 / 6 + 5 / 6)
+
+
+def test_forecast_does_not_use_current_or_future_hits():
+    # Only one repeat to score. Its two same-solve cuts do not enter
+    # either prediction. The last update stays quiet.
+    path = [Counter({"0": 1}), Counter({"0": 3}), Counter({"0": 3})]
+    errors = study._forecast_errors(path, [7], set())
+    assert errors["forecasts"] == 1
+    assert errors["recurrence_error"] == pytest.approx(1 / 6)
+    assert errors["fixed_error"] == pytest.approx(1 / 6)
+    assert errors["empirical_error"] == 1
+
+
+def test_recurrence_comparison_has_matching_inputs_and_checked_decisions(monkeypatch):
+    monkeypatch.setattr(
+        study, "SOLVER", {k: v for k, v in study.SOLVER.items() if k != "threads"}
+    )
+    cases = {"toy": (12, 12, (4, 8), True, 0.35, 4)}
+    rows = study.compare_plans(study.RECURRENCE_ARMS, cases, 720)
+    assert len(rows) == 18
+    for i in range(3):
+        assert Counter(r["arm"] for r in rows[i::3]) == {
+            a: 2 for a in study.RECURRENCE_ARMS
+        }
+    for r in rows:
+        assert r["no_future_cuts"] <= r["observable"] <= r["later_promoted"]
+        assert r["later_aux"] >= r["later_promoted"] * 5
+        assert r["builds"] == 1 + r["promotion_batches"]
+        assert r["max_objective_spread"] <= study.TOLERANCE

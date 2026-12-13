@@ -1,6 +1,7 @@
 """Compare verified budget LP strategies on synthetic product mixes."""
 
 import argparse
+from collections import Counter
 import csv
 from pathlib import Path
 from statistics import median
@@ -18,6 +19,7 @@ from residopt import (
     LPStrategySelector,
     ResidualCompiler,
 )
+from residopt._promotion import PromotionHistory
 
 TOLERANCE = 1e-6
 SOLVER = dict(
@@ -37,6 +39,7 @@ ARMS = (
 PROMOTION_ARMS = ("batched", "screened", "cuts", "adaptive", "unlimited")
 SELECTOR_ARMS = ("batched", "screened", "cuts", "adaptive", "selector")
 COST_ARMS = (*PROMOTION_ARMS, "frozen", "cost_aware")
+RECURRENCE_ARMS = ("adaptive", "cost_aware", "recurrence")
 COST_CASES = {
     "few": (96, 48, 12, False, 0.02, 6),
     "crowded": (96, 48, 12, True, 0.02, 6),
@@ -45,6 +48,13 @@ COST_CASES = {
     "few_long": (96, 48, 12, False, 0.35, 18),
     "shifting_long": (96, 48, 12, True, 0.35, 18),
     "mixed_long": (120, 52, (6, 44), True, 0.35, 18),
+}
+RECURRENCE_CASES = {
+    "mixed_long": COST_CASES["mixed_long"],
+    "mixed_three": (108, 48, (5, 16, 40), True, 0.35, 18),
+    "mixed_stable": (120, 52, (6, 44), True, 0.02, 18),
+    "shifting_long": COST_CASES["shifting_long"],
+    "few_long": COST_CASES["few_long"],
 }
 
 # Separate test seeds and shapes from the pilot used to choose size limits.
@@ -94,8 +104,9 @@ def trial(
     backend="cvxpy",
     track_promotion=False,
     track_cost=False,
+    trace=None,
 ):
-    track_cost = track_cost or arm in ("cost_aware", "frozen")
+    track_cost = track_cost or arm in ("cost_aware", "recurrence", "frozen")
     track_promotion = (
         track_promotion or track_cost or arm in ("adaptive", "unlimited", "selector")
     )
@@ -143,10 +154,11 @@ def trial(
             policy = BudgetPromotionPolicy()
         elif arm in ("unlimited", "frozen"):
             policy = BudgetPromotionPolicy(max_batches=None)
-        elif arm == "cost_aware":
-            policy = CostAwarePromotionPolicy()
+        elif arm in ("cost_aware", "recurrence"):
+            # Keep --cost-aware on the original elapsed-time rule.
+            policy = CostAwarePromotionPolicy(estimate_recurrence=arm == "recurrence")
         compiler = ResidualCompiler(
-            batch_budget=arm in COST_ARMS or arm == "selector",
+            batch_budget=arm in COST_ARMS or arm in ("selector", "recurrence"),
             max_cone_score=0 if arm == "cuts" else None,
             budget_promotion=policy,
             strategy_selector=LPStrategySelector() if arm == "selector" else None,
@@ -224,7 +236,7 @@ def trial(
                     later_batches += len({p.round_number for p in report.promotions})
                 if len(report.checks) != m:
                     raise RuntimeError("missing original row verification")
-                if arm == "cost_aware":
+                if arm in ("cost_aware", "recurrence"):
                     selected = []
                     for decision in report.promotion_decisions:
                         decisions += 1
@@ -241,6 +253,15 @@ def trial(
                         raise RuntimeError(
                             "promotion decisions disagree with installed rows"
                         )
+            if trace is not None:
+                # All arms retain cuts. Keep the row IDs to audit future
+                # activity on a common control after the timed runs.
+                trace.append(
+                    (
+                        report.promoted_atoms,
+                        tuple(c.atom_id for c in model._cuts.values()),
+                    )
+                )
         # Audit original rows independently of the compiler and LP dual.
         y = x.value
         top = np.sort(np.maximum(extra * y, 0), axis=1)
@@ -314,11 +335,84 @@ def compare_promotion():
     return compare_plans(PROMOTION_ARMS, cases, 9400)
 
 
-def compare_plans(arms, cases, first_seed):
+def _forecast_errors(snapshots, sizes, compiled):
+    """Replay the first repeat per row and update on the one-batch path."""
+    history = PromotionHistory(CostAwarePromotionPolicy(), len(snapshots))
+    eligible = {
+        str(i): int(size) for i, size in enumerate(sizes) if str(i) not in compiled
+    }
+    hits = Counter()
+    forecasts = 0
+    recurrence_error = empirical_error = fixed_error = 0.0
+    previous = Counter()
+    for i, counts in enumerate(snapshots):
+        active = {name for name in counts - previous if name in eligible}
+        candidates = {name: eligible[name] for name in sorted(active) if hits[name]}
+        if candidates and i + 1 < len(snapshots):
+            decision = history.decide(1, candidates)
+            for estimate in decision.estimates:
+                name = estimate.atom_id
+                # Score before observing this update, excluding this solve
+                # from both the history and the future outcome.
+                future = sum(
+                    b[name] > a[name]
+                    for a, b in zip(snapshots[i:-1], snapshots[i + 1 :], strict=True)
+                )
+                forecasts += 1
+                fixed_error += abs(future - decision.remaining_solves / 6)
+                recurrence_error += abs(
+                    future - decision.remaining_solves * estimate.cut_probability
+                )
+                empirical_error += abs(
+                    future - decision.remaining_solves * hits[name] / i
+                )
+        history.finish_solve(active)
+        hits.update(active)
+        previous = counts
+    return dict(
+        forecasts=forecasts,
+        recurrence_error=recurrence_error,
+        empirical_error=empirical_error,
+        fixed_error=fixed_error,
+    )
+
+
+def _audit_recurrence(rows, traces, extra):
+    """Count later promotions whose row gets no more cuts on the control."""
+    control = traces["adaptive"]
+    compiled = {name for promoted, _ in control for name in promoted}
+    final = Counter(control[-1][1])
+    snapshots = [Counter(cuts) for _, cuts in control]
+    sizes = np.count_nonzero(extra, axis=1) + 1
+    errors = _forecast_errors(snapshots, sizes, compiled)
+    for row in rows:
+        later = [
+            (i, name)
+            for i, (promoted, _) in enumerate(traces[row["arm"]])
+            if i
+            for name in promoted
+        ]
+        if len(later) != row["later_promoted"]:
+            raise RuntimeError("incomplete promotion trace")
+        # Already compiled rows cannot yield observable future cuts.
+        eligible = [(i, name) for i, name in later if name not in compiled]
+        row.update(
+            later_aux=sum(int(sizes[int(name)]) for _, name in later),
+            observable=len(eligible),
+            no_future_cuts=sum(
+                final[name] == snapshots[i][name] for i, name in eligible
+            ),
+            **(errors if row["arm"] == "adaptive" else dict.fromkeys(errors)),
+        )
+
+
+def compare_plans(arms, cases, first_seed, *, cycles=1):
     results = []
 
-    def run(arm, data):
+    def run(arm, data, trace=None):
         options = {"track_cost": True} if "cost_aware" in arms else {}
+        if trace is not None:
+            options["trace"] = trace
         return trial(
             arm, *data, backend="persistent_highs", track_promotion=True, **options
         )
@@ -326,19 +420,20 @@ def compare_plans(arms, cases, first_seed):
     for arm in arms:
         run(arm, instance(0, False))
     for case, (m, n, widths, crowded, spread, solves) in cases.items():
-        for i in range(2 * len(arms)):
+        for i in range(2 * len(arms) * cycles):
             seed = first_seed + i
             data = instance(
                 seed, crowded, spread=spread, m=m, n=n, widths=widths, solves=solves
             )
-            # Each strategy occupies each position twice, once in each direction.
-            shift = i // 2
+            # Each strategy occupies each position twice per cycle.
+            shift = (i // 2) % len(arms)
             order = arms[shift:] + arms[:shift]
             if i % 2:
                 order = order[::-1]
             rows, values = [], []
+            traces = {a: [] for a in arms} if "recurrence" in arms else {}
             for arm in order:
-                objectives, row = run(arm, data)
+                objectives, row = run(arm, data, traces.get(arm))
                 if "selector" in arms:
                     row.update(solves=solves)
                     for field in (
@@ -354,6 +449,8 @@ def compare_plans(arms, cases, first_seed):
             gap = np.ptp(values, axis=0).max()
             if not np.isfinite(gap) or gap > TOLERANCE:
                 raise RuntimeError(f"objective mismatch for {case} seed {seed}")
+            if traces:
+                _audit_recurrence(rows, traces, data[1])
             results.extend(dict(r, max_objective_spread=gap) for r in rows)
         for arm in arms:
             times = [
@@ -448,6 +545,11 @@ def main():
         help="compare fixed and adaptive LP plans on persistent HiGHS",
     )
     comparison.add_argument(
+        "--recurrence",
+        action="store_true",
+        help="compare row recurrence estimates with elapsed time and one batch",
+    )
+    comparison.add_argument(
         "--cost-aware",
         action="store_true",
         help="compare measured promotion costs with fixed plans and freezing after solve one",
@@ -460,7 +562,9 @@ def main():
     args = parser.parse_args()
     if args.csv.exists():
         parser.error("Choose a new CSV path")
-    if args.cost_aware:
+    if args.recurrence:
+        results = compare_plans(RECURRENCE_ARMS, RECURRENCE_CASES, 10400, cycles=3)
+    elif args.cost_aware:
         results = compare_plans(COST_ARMS, COST_CASES, 9800)
     elif args.selector:
         results = compare_plans(SELECTOR_ARMS, SELECTOR_CASES, 9600)

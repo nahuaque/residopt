@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Estimate repeat cuts per row across verified solves in the opt-in
+  `CostAwarePromotionPolicy`. Set `estimate_recurrence=False` for the
+  original elapsed-time rule. See the [mixed-width tests](docs/benchmark_validation/budget/README.md#estimating-repeat-cuts).
 - Add experimental `CostAwarePromotionPolicy` for budget rows. Compare
   measured separation work over the remaining solves with LP expansion
   and a shared rebuild. Inspect proposals in `solve_report.promotion_decisions`.

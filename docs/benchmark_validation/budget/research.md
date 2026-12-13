@@ -143,6 +143,12 @@ version of this policy on fresh product mixes. It avoided most later
 rebuilds relative to unlimited promotion. The one-batch rule remained
 competitive, especially for mixed widths.
 
+A [second comparison](README.md#estimating-repeat-cuts) estimates how
+often a row will need new cuts across verified solves. It reduced later
+rebuilds from 130 to 77 on 54 mixed-width sequences and matched one
+batch in geometric mean time. A general speed advantage from continued
+adaptation remains an open question.
+
 ## Reproduce
 
 Run the [audit](../../../benchmarks/promotion_audit.py) in a source checkout

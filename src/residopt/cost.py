@@ -40,15 +40,19 @@ class CostAwarePromotionPolicy(BudgetPromotionPolicy):
     All rates are in seconds. By default the model measures the shared
     rebuild cost locally. The per-auxiliary rates are tunable heuristics
     for emitting the counterpart and carrying it in subsequent solves.
+    Set estimate_recurrence=False to extrapolate elapsed time directly.
     """
 
     max_batches: int | None = None
     rebuild_seconds: float | None = None
     setup_seconds_per_auxiliary: float = 5e-6
     solve_seconds_per_auxiliary: float = 1e-6
+    estimate_recurrence: bool = True
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        if not isinstance(self.estimate_recurrence, bool):
+            raise ValueError("estimate_recurrence must be a boolean")
         for name in (
             "rebuild_seconds",
             "setup_seconds_per_auxiliary",

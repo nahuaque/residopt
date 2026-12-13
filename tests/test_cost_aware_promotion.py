@@ -77,7 +77,9 @@ def test_charge_each_round_and_rebuild_once_and_keep_ties_on_cuts():
     # $12 of past separation shared by two candidates and a third row.
     # After one verified solve we are on solve 2 with 2 future solves.
     policy = CostAwarePromotionPolicy(
-        setup_seconds_per_auxiliary=0.25, solve_seconds_per_auxiliary=0.25
+        setup_seconds_per_auxiliary=0.25,
+        solve_seconds_per_auxiliary=0.25,
+        estimate_recurrence=False,
     )
     history = PromotionHistory(policy, 4, verified_solves=1)
     history.observe_master("persistent_highs", 2, rebuilt=False)
@@ -132,7 +134,11 @@ def test_expensive_rewrites_install_every_cut_and_reconsider(backend, policy):
     )
     (second,) = model.solve_report.promotion_decisions
     assert second.round_number == 1 and second.remaining_solves == 2
-    assert second.estimates[0].avoided_seconds > estimate.avoided_seconds / 3
+    assert estimate.cut_probability is None
+    # Both cuts on solve one form one observation of active-solve time.
+    # No completed post-activation updates yet, so use the initial rate.
+    assert second.estimates[0].cut_probability == pytest.approx(1 / 6)
+    assert second.estimates[0].avoided_seconds > estimate.avoided_seconds / 9
     assert model.solve_report.cuts_discarded == 2 and not model.exact_certificates
     assert first.promotion_decisions == (decision,)
     json.dumps(asdict(first), allow_nan=False)
@@ -222,7 +228,9 @@ def test_row_cost_separates_mixed_batch_and_retains_the_other_cuts(monkeypatch):
 
 
 def test_horizon_changes_choice_on_the_same_history():
-    history = PromotionHistory(replace(FREE, rebuild_seconds=1), 4)
+    history = PromotionHistory(
+        replace(FREE, rebuild_seconds=1, estimate_recurrence=False), 4
+    )
     history.observe_round(["a"], 0.5)
     assert history.decide(2, {"a": 3}).selected_atoms == ("a",)
     history.verified_solves += 1
@@ -253,3 +261,144 @@ def test_signed_fractional_budgets_agree_with_exact_lp(backend):
         assert len(report.checks) == 2
         promoted.update(report.promoted_atoms)
     assert promoted
+
+
+@pytest.mark.parametrize("bad", [None, "true", 1, np.bool_(False)])
+def test_recurrence_flag_requires_boolean(bad):
+    with pytest.raises(ValueError, match="estimate_recurrence"):
+        replace(FREE, estimate_recurrence=bad)
+
+
+def test_same_cost_per_active_solve_different_recurrence_changes_promotion():
+    # Three cuts each. Only one row keeps needing cuts across updates.
+    sizes = {"burst": 5, "repeat": 5}
+    history = PromotionHistory(replace(FREE, setup_seconds_per_auxiliary=0.5), 8)
+    for _ in range(3):
+        history.observe_round(["burst"], 1)
+    history.observe_round(["repeat"], 3)
+    history.finish_solve(set(sizes))
+    for _ in range(2):
+        history.observe_round(["repeat"], 3)
+        history.finish_solve({"repeat"})
+    # Smoothed rates are 1/8 and 3/8. The elapsed-time rule
+    # would promote both at costs of 2.5 each and savings of 3 and 9.
+    decision = history.decide(1, sizes)
+    burst, repeat = decision.estimates
+    assert (burst.repeat_solves, burst.opportunities) == (0, 2)
+    assert (repeat.repeat_solves, repeat.opportunities) == (2, 2)
+    assert burst.cut_probability == pytest.approx(1 / 8)
+    assert repeat.cut_probability == pytest.approx(3 / 8)
+    assert burst.avoided_seconds == pytest.approx(1.5)
+    assert repeat.avoided_seconds == pytest.approx(3 * (3 / 8) * 4)
+    assert decision.selected_atoms == ("repeat",)
+    assert history.decide(2, sizes) == replace(decision, round_number=2)
+
+
+def test_recurrence_is_local_to_row_and_model_and_charges_width():
+    sizes = {"a": 5, "b": 5, "wide": 45, "late": 5}
+    history = PromotionHistory(replace(FREE, setup_seconds_per_auxiliary=0.1), 10)
+    history.observe_round(["a", "b", "wide"], 3)
+    history.finish_solve({"a", "b", "wide"})
+    history.observe_round(["a", "wide"], 2)
+    history.finish_solve({"a", "wide"})
+    decision = history.decide(1, sizes)
+    a, b, wide, late = decision.estimates
+    assert a.cut_probability == wide.cut_probability == pytest.approx(2 / 7)
+    assert a.avoided_seconds == wide.avoided_seconds == pytest.approx(2)
+    assert a.expansion_seconds < wide.expansion_seconds
+    assert b.cut_probability == pytest.approx(1 / 7)
+    assert late.opportunities == 0 and late.cut_probability == pytest.approx(1 / 6)
+    assert decision.selected_atoms == ("a", "b")
+    other = PromotionHistory(FREE, 10)
+    other.finish_solve(set())
+    assert other.decide(1, sizes).estimates[0].cut_probability == pytest.approx(1 / 6)
+
+
+def test_failed_attempt_does_not_add_observations_or_timing():
+    history = PromotionHistory(FREE, 10)
+    history.observe_master("persistent_highs", 1, rebuilt=False)
+    history.observe_round(["a"], 3)
+    history.finish_solve({"a"})
+    expected = history.decide(1, {"a": 3})
+    history.observe_round(["a"], 20)
+    history.begin_solve()  # retry after failing to verify
+    assert history.decide(1, {"a": 3}) == expected
+    history.finish_solve(set())
+    quiet = history.decide(1, {"a": 3}).estimates[0]
+    assert quiet.opportunities == 1 and not quiet.repeat_solves
+    assert quiet.cut_probability < expected.estimates[0].cut_probability
+    history.observe_master("cvxpy", 5, rebuilt=False)
+    after = history.decide(1, {"a": 3}).estimates[0]
+    assert after.cut_probability == quiet.cut_probability
+    assert after.avoided_seconds == 0
+
+
+def test_recurrence_can_only_discount_avoided_work():
+    history = PromotionHistory(FREE, 30)
+    for _ in range(15):
+        history.finish_solve(set())
+    history.observe_round(["a"], 3)
+    history.finish_solve({"a"})
+    e = history.decide(1, {"a": 3}).estimates[0]
+    assert e.avoided_seconds == pytest.approx(3 * 13 / 17)
+    assert e.avoided_seconds < e.cut_probability * 13 * 3
+
+
+@pytest.mark.parametrize("backend", ["persistent_highs", "cvxpy"])
+def test_pruning_and_multiple_cuts_count_once_per_verified_solve(backend):
+    model, margin = build(policy=replace(FREE, rebuild_seconds=1000), solves=8)
+    options = dict(
+        backend=backend, solver="HIGHS", cut_pool=CutPoolPolicy(max_retained=0)
+    )
+    assert model.solve(**options) == pytest.approx(2)
+    assert model.solve_report.cuts_added == 2
+    assert model.solve(**options) == pytest.approx(2)
+    assert model.solve_report.cuts_added == 2
+    assert all(
+        d.estimates[0].opportunities == 0
+        for d in model.solve_report.promotion_decisions
+    )
+    margin.value = [-1, -1]
+    assert model.solve(**options) == pytest.approx(0)
+    margin.value = [1, 1]
+    model.solve_master(backend=backend, solver="HIGHS")
+    with pytest.raises(RobustSolveError):
+        model.solve(**options, max_rounds=2)
+    assert model.solve(**options) == pytest.approx(2)
+    assert model.solve_report.robust_feasible
+    assert len(model.solve_report.promotion_decisions) == 2
+    for d in model.solve_report.promotion_decisions:
+        (e,) = d.estimates
+        assert d.solve_number == 4
+        assert (e.repeat_solves, e.opportunities) == (1, 2)
+        assert e.cut_probability == pytest.approx(1 / 4)
+
+
+def test_mixed_installation_supplies_activity_but_no_rebuild_credit():
+    atoms = [
+        BudgetedLinearAtom("a", np.zeros(4), [1, 1, 0, 0], 1, 1),
+        BudgetedLinearAtom("b", np.zeros(4), [0, 0, 1, 1], 1, 1),
+    ]
+    model, margin = build(atoms=atoms, solves=5)
+    opts = dict(backend="persistent_highs")
+    margin.value = [1, -1, -1, -1]
+    assert model.solve(**opts) == pytest.approx(1)
+    margin.value = [-1, 1, 1, -1]
+    assert model.solve(**opts) == pytest.approx(2)
+    assert model.solve_report.promoted_atoms == ("a",)
+    assert model.solve_report.cuts_added == 1
+    margin.value = [-1, -1, -1, 1]
+    assert model.solve(**opts) == pytest.approx(1)
+    estimate = model.solve_report.promotion_decisions[0].estimates[0]
+    assert estimate.atom_id == "b" and estimate.avoided_seconds == 0
+    assert estimate.cut_probability == pytest.approx(1 / 6)
+    assert model.solve_report.cuts_added == 1 and not model.solve_report.promotions
+    # A paid, cut-only solve now provides evidence of recurrence.
+    assert model.solve(**opts, cut_pool=CutPoolPolicy(max_retained=0)) == pytest.approx(
+        1
+    )
+    estimate = model.solve_report.promotion_decisions[0].estimates[0]
+    assert estimate.repeat_solves == estimate.opportunities == 1
+    assert estimate.cut_probability == pytest.approx(2 / 7)
+    assert model.solve_report.promoted_atoms == ("b",)
+    assert model.exact_certificates and model.solve_report.robust_feasible

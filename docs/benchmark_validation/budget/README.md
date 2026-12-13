@@ -274,6 +274,11 @@ uv run python benchmarks/budgeted_linear.py --selector --csv tmp/benchmarks/lp-s
 
 ## Cost-aware promotion
 
+This study uses the original elapsed-time estimate, now available with
+`CostAwarePromotionPolicy(estimate_recurrence=False)`. The follow-up
+[repeat-cut study](#estimating-repeat-cuts) tests the new default within
+this opt-in policy.
+
 The [research assessment](research.md) found that continuing to promote
 every repeatedly violated row could make later solves slower. On 98 fresh
 product-mix sequences, the cost rule still promoted 403 rows after solve
@@ -367,4 +372,122 @@ Reproduce with a fresh output path.
 
 ```bash
 uv run --locked python benchmarks/budgeted_linear.py --cost-aware --csv tmp/benchmarks/cost-aware.csv
+```
+
+## Estimating repeat cuts
+
+A row can require several cuts today and none on later updates. The
+opt-in `CostAwarePromotionPolicy` now counts how often a row needs new
+cuts across verified solves and uses that estimate to discount the
+time it expects to save. The original rule is available with
+`estimate_recurrence=False`. Other promotion policies are unchanged.
+
+**Mixed-width results.** Across 54 sequences, the new rule promoted 331
+rows after solve one, down from 498 under the original cost rule. Later
+rebuilds fell from 130 to 77 and the extra LP variables introduced by
+those promotions fell from 15,575 to 9,976. The trade-off was 7,676 cuts
+instead of 6,579 across the complete sequences.
+
+By geometric mean of paired time ratios, the new rule was **3.3% faster**
+than the original cost rule and tied one batch to within 0.1%. It won
+32 of 54 comparisons against elapsed time and 26 against one batch.
+Total mixed-width time was 17.92 seconds, compared with 18.69 for the
+original rule and 17.90 for one batch. The original rule was slightly
+faster by geometric mean on both uniform-width controls.
+
+Median end-to-end milliseconds per 18-solve sequence from the
+[raw measurements](recurrence.csv). The last two columns compare the
+new rule with the elapsed-time rule across 18 paired inputs per case.
+The time ratio uses individual pairs, so it can differ from the ratio
+of medians.
+
+| Case | One batch | Elapsed time | Repeat estimate | Time ratio | Later promotions, old → new |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Two widths, large changes | 441.15 | 470.18 | 434.68 | 0.948 | 273 → 193 |
+| Three widths, large changes | 410.27 | 402.28 | 407.17 | 0.964 | 210 → 131 |
+| Two widths, small changes | 140.60 | 141.23 | 134.16 | 0.989 | 15 → 7 |
+| Uniform, crowded | 316.97 | 294.49 | 299.92 | 1.005 | 255 → 180 |
+| Uniform, few bottlenecks | 70.60 | 69.79 | 68.27 | 1.032 | 7 → 7 |
+
+### What the compiler observes
+
+The [estimator](../../../src/residopt/_promotion.py) keeps the elapsed-time
+rule on solve one. For each still-deferred row, start counting opportunities
+after its first verified solve with a new cut. Let $n$ be the number of
+subsequent completed solves and $r$ the number of these solves that added
+at least one cut for that row. The next decision uses
+
+$$
+p = (r + 1)/(n + 6).
+$$
+
+This is a smoothed estimate of the probability of needing at least one
+cut per future solve. A Beta(1, 5) prior starts it at one in six. Repeated
+cuts during the same solve contribute to measured work but count as a
+single active solve. Quiet updates lower the rate. The estimate uses no
+future updates. Failed solves and master-only calls supply no recurrence
+observations. Pruning keeps the history. Switching backends resets the
+measured work and preserves the repeat counts.
+
+For $H$ future solves, the new estimate of avoided work is the smaller
+of the original $T_i H/s$ and $pH$ times the average measured work per
+active solve. Only solves with measured cut-only rounds enter that average.
+The current solve can supply a partial timing observation, but enters the
+repeat counts only after verification. A cut installed alongside a
+promotion counts as activity without charging the rebuild as avoidable
+work. The same row size charges and shared rebuild test apply to both
+rules. The report exposes $p$, $r$ and $n$ as `cut_probability`,
+`repeat_solves` and `opportunities` on each `PromotionEstimate`.
+
+### Forecast checks and limitations
+
+- The one-batch control supplies a common path for scoring. For each
+  deferred row that adds cuts both on a previous solve and on this one,
+  predict how many **subsequent** solves will need cuts for it. Score
+  once per row per solve, before updating the history, and skip the last
+  solve. The observed target is the number of future increases in that
+  row's retained cut count. All control promotions here occurred during
+  solve one.
+- Across 3,821 mixed-width forecasts, mean absolute error was **1.17
+  solves** for the smoothed estimate, 1.25 for a fixed one-in-six rate
+  and 2.94 for the fraction of all prior solves that added a cut for
+  the row. The elapsed-time rule makes no probability prediction.
+  The CSV gives sums of absolute errors on control rows only. Divide
+  by the total number of forecasts. These overlapping observations
+  are correlated. On small margin changes alone the fixed rate was
+  slightly better.
+- As a check on unnecessary promotions, count later promotions for
+  which the one-batch control never added a cut to the same row on any
+  subsequent solve. This fell from 89 to 54 in the mixed cases, or
+  17.9% to 16.3% of later promotions. All were observable on the control.
+  The two strategies can visit different master solutions. This proxy
+  cannot establish the value of an individual rewrite.
+- Development used seeds 9800–9813 and 10100–10111. An early version
+  pooled activity among rows of the same width. It did worse on mixed
+  cases than a fixed rate in the second pilot. The final estimate uses
+  each row's own history. Width still affects the cost of the LP.
+  The prior is a heuristic chosen using synthetic examples.
+
+### Reproduce the comparison
+
+The [benchmark](../../../benchmarks/budgeted_linear.py) uses fresh seeds
+10400–10417. Each of three plans occupies each position six times per
+case, with both order directions and an untimed warmup. The two-width
+cases use 120 resources, 52 products and widths 6 and 44. The three-width
+case uses 108 resources, 48 products and widths 5, 16 and 40. Mixed cases
+have closely spaced limits. Uniform controls use 96 resources, 48 products
+and width 12. Margin changes are within 35% of the initial values, or
+2% in the small-change case, which shares the initial two-width problem.
+
+All 4,860 solves across 90 sequences and three plans passed the same
+independent audits at 1e-6. Maximum violation was below 9.7e-11 and
+maximum objective spread below 5.3e-11. The machine, solver settings
+and timer match the elapsed-time study. Trace collection is timed and
+the forecast replay is outside the timer. The CSV uses `adaptive` for one
+batch, `cost_aware` for elapsed time and `recurrence` for the new rule.
+The results reflect one timed run per plan and input on one machine.
+Wall-clock measurements can affect the decisions as well as the timings.
+
+```bash
+uv run --locked python benchmarks/budgeted_linear.py --recurrence --csv tmp/benchmarks/recurrence.csv
 ```

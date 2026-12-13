@@ -454,15 +454,24 @@ a cut and can qualify again. The policy allows multiple batches unless
 you set `max_batches`. Certificate checks, unbounded-master recovery and
 final verification apply as usual.
 
-Inspect `model.solve_report.promotion_decisions` for the remaining horizon,
-per-row estimates in seconds, rebuild estimate, selected IDs and reason.
-The decisions are proposals. `model.solve_report.promotions` records the
-changes actually installed.
+The first solve uses measured separation time. On later solves, the
+policy also estimates the chance that each row will need another cut.
+Multiple cuts in a single solve count as one observation. Quiet updates
+lower the estimate, while repeated activity raises it. A wide row costs
+more to compile because it needs more auxiliary variables. To use the
+original elapsed-time rule, pass
+`CostAwarePromotionPolicy(estimate_recurrence=False)`.
 
-This is experimental. The [cost comparison](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/budget/README.md#cost-aware-promotion)
-found fewer rebuilds than unlimited promotion and no clear speed advantage
-over the one-batch rule. Use the latter as a baseline when evaluating
-your workload.
+Inspect `model.solve_report.promotion_decisions` for the remaining horizon,
+per-row costs, shared rebuild estimate, selected IDs and reason. Each
+estimate reports `cut_probability`, `repeat_solves` and `opportunities`.
+The probability is `None` on the first solve or when disabled. Decisions
+are proposals. `model.solve_report.promotions` records installed changes.
+
+This policy is experimental. See the [mixed-width comparison](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/budget/README.md#estimating-repeat-cuts).
+On those sequences the new estimate reduced later rebuilds by 41%
+and matched the one-batch `BudgetPromotionPolicy()` in geometric mean
+time. Use that simpler rule as a baseline for your workload.
 
 ### Strategy selector for robust LPs
 

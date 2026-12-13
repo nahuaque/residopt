@@ -453,11 +453,14 @@ class CompiledModel:
         promotions: tuple[BudgetPromotion, ...] = ()
         decisions: list[PromotionDecision] = []
         history = self._promotion_history
+        cut_ids: set[str] = set()
         previous_cuts: list[str] = []
         separation_seconds = 0.0
         rebuilt = False
         cuts_added = 0
         solve_started = perf_counter()
+        if history is not None:
+            history.begin_solve()
         highs = self._backend(backend, kwargs)
         phases = dict.fromkeys(
             (
@@ -760,9 +763,12 @@ class CompiledModel:
                         "master constraint violation exceeds robust_tolerance",
                         round_number,
                     )
-                report("verified", round_number)
                 if history is not None:
-                    history.verified_solves += 1
+                    # Only rows still eligible after any promotions can
+                    # generate another cost decision on a later update.
+                    cut_ids.intersection_update(self._violation_counts.keys())
+                    history.finish_solve(cut_ids)
+                report("verified", round_number)
                 return objective
             if round_number < max_rounds:
                 if not new_cuts and not promote and not candidates:
@@ -811,6 +817,8 @@ class CompiledModel:
                     )
                 cuts_added += len(new_cuts)
                 if history is not None:
+                    if history.policy.estimate_recurrence:
+                        cut_ids.update(counted)
                     # Credit only cut-only rounds. Exclude rebuilds, retention
                     # and the terminal verification required under every plan.
                     rebuilt = bool(promote)
