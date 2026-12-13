@@ -15,8 +15,9 @@
    The script checks the lockfile, lint, formatting and tests. It builds the
    wheel from the source archive, checks both with Twine and runs a verified
    hybrid solve from each installed archive without development dependencies.
-   The production example checks sparse LP batching and a deferred capacity
-   that binds after a margin change. The repeated spectral example checks
+   The production example checks sparse LP batching, a deferred capacity
+   that binds after a margin change and persistent HiGHS reuse across
+   three verified solves. The repeated spectral example checks
    batched compilation, retained cuts, objective agreement and local timing
    estimates. Which plan the example selects can vary by machine.
 3. Check that the version is unused on [TestPyPI](https://test.pypi.org/project/residopt/)

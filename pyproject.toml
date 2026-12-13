@@ -16,6 +16,7 @@ classifiers = [
 ]
 dependencies = [
     "cvxpy>=1.9.2",
+    "highspy>=1.14.0",
     "numpy>=2.0",
     "scipy>=1.13",
 ]

@@ -71,3 +71,59 @@ checkout with a new output path.
 ```bash
 uv run python benchmarks/budgeted_linear.py --csv tmp/benchmarks/budget-production.csv
 ```
+
+## Persistent HiGHS
+
+The largest gains came from adding scenario cuts to a live LP.
+Screening with persistent HiGHS had the lowest median time in all three
+cases. On the shifting workload, the screened plan took 96.69 ms and the
+cuts-only plan took 110.58 ms. The fully compiled LP took about 137 ms with
+either backend.
+
+The [paired measurements](persistent.csv) compare the same Residopt plan
+using HiGHS through CVXPY and through the persistent backend. All times
+are median milliseconds across six seeds. The first pair includes setup and
+all six solves. The second pair includes just the five subsequent updates
+and solves. Each median is calculated separately.
+
+| Workload | Plan | All six, CVXPY | All six, persistent | Speedup | Next five, CVXPY | Next five, persistent |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Few bottlenecks | Full LP | 48.38 | 40.99 | 1.18× | 28.81 | 22.65 |
+| Few bottlenecks | Screened | 29.40 | 26.85 | 1.09× | 14.84 | 12.16 |
+| Few bottlenecks | Cuts | 54.63 | 31.01 | 1.76× | 28.75 | 16.44 |
+| Closely spaced limits | Full LP | 66.86 | 63.86 | 1.05× | 42.38 | 39.07 |
+| Closely spaced limits | Screened | 48.99 | 44.22 | 1.11× | 28.41 | 23.73 |
+| Closely spaced limits | Cuts | 166.43 | 53.32 | 3.12× | 77.47 | 22.91 |
+| Shifting margins | Full LP | 137.88 | 137.34 | 1.00× | 112.81 | 111.64 |
+| Shifting margins | Screened | 154.12 | 96.69 | 1.59× | 129.34 | 75.91 |
+| Shifting margins | Cuts | 635.57 | 110.58 | 5.75× | 540.34 | 82.42 |
+
+- The first two cases use the product-mix generator above with new seeds
+  9200–9205. Shifting margins uses the same closely spaced limits and
+  initial margin, with changes up to 35% instead of 2%. Each trial starts
+  with a fresh model. All plans batch verification and keep every installed
+  cut. The cuts plan defers all robust rows with `max_cone_score=0`.
+- After one untimed warmup per plan and backend, the three pairs rotate
+  through the starting position. Each ordering also runs in reverse.
+  The timer includes model construction, nominal screening when used,
+  parameter changes, all master attempts, cut management, verification
+  and independent audits. The nominal screen uses CVXPY in both arms.
+  Solver options, machine and software versions match the study above.
+- All 648 timed solves passed the same independent robust, box and
+  objective checks at 1e-6. Across the six methods the largest objective
+  spread at any update was below 1.3e-13. Maximum violation was below
+  1.2e-12. The 54 persistent trials built 54 native LPs and reused them
+  516 times across 570 master attempts. Build and reuse counts are blank
+  for CVXPY. They exclude the nominal screen.
+- On shifting margins, persistent screening added 6–22 cuts per trial
+  and persistent cuts-only added 145–225. Reoptimization can change
+  which solution of a degenerate LP is returned, and thus later cuts
+  and round counts. Timings capture those differences too. These are
+  synthetic workloads on one machine with one trial per seed and method.
+  Small timing differences may reflect noise.
+
+Run from the checkout with a fresh output path.
+
+```bash
+uv run python benchmarks/budgeted_linear.py --persistent --csv tmp/benchmarks/persistent.csv
+```

@@ -319,6 +319,61 @@ the atom and recompile.
 The [product-mix benchmark](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/budget/README.md)
 compares these options with a vectorized CVXPY LP.
 
+### Reusing HiGHS for repeated LPs
+
+The development version offers `backend="persistent_highs"` on `solve()`
+and `solve_master()` for continuous LP masters. Opt in on each call.
+The default `backend="cvxpy"` still uses CVXPY's solver interface.
+Use a CVXPY parameter for each quantity that will change. With the
+resource limits and decision variable from the preceding example, try
+changing the product margins.
+
+```python
+margin = cp.Parameter(3)
+model = ResidualCompiler().compile_problem(
+    x=x, objective=margin @ x, minimize=False, atoms=rows, solver="HIGHS"
+)
+for prices in ([3, 2, 3], [3, 5, 3], [3, 2, 4]):
+    margin.value = prices
+    value = model.solve(backend="persistent_highs", robust_tolerance=1e-6)
+    stats = model.solve_report.highs
+    print(value, stats.builds, stats.reuses, stats.costs_updated)
+```
+
+The first call builds a native LP. Subsequent calls update changed costs,
+row limits and variable bounds in place. HiGHS can reuse a simplex basis.
+CVXPY still maps parameters into LP data and restores the objective, primal
+and dual values. Change parameters only between calls. A nominal screen
+uses the ordinary CVXPY solver once, before the persistent master exists.
+
+Built-in budget cuts on ordinary decision vectors are appended and pruned
+directly in HiGHS. The public CVXPY problem includes those cuts too.
+Custom cuts and cuts on variables with a CVXPY sparsity attribute go through
+CVXPY and can require a rebuild. A change to the coefficient matrix,
+permanent constraints, or solver options also rebuilds the native LP.
+Use `warm_start=False` for a fresh native instance at entry. Switching back
+to CVXPY releases the workspace. Both operations preserve installed cuts
+subject to the [cut policy](#managing-cuts-across-repeated-solves).
+
+Omit `solver` or pass `solver="HIGHS"`. Supply native HiGHS options as
+keywords or in `highs_options`, for example
+`highs_options={"solver": "simplex"}`. The time limit applies to each master
+attempt. A non-LP or integer master, an unsuccessful solver run, or a
+warning while loading rows raises `RobustSolveError` on a verified solve.
+If HiGHS drops tiny coefficients, rescale the model. The same oracle
+and master checks apply on every verified solve. The persistent path
+also checks native variable bounds. `solve_master()` skips verification.
+
+`solve_report.highs` is a `HighsStats` snapshot for the current call across
+all rounds. It counts builds, reuses, updated cost and bound entries, and
+native cut insertions and deletions. A rebuild can reinsert retained cuts,
+so `cuts_appended` can exceed `solve_report.cuts_added`. With the default
+backend, `solve_report.highs` is `None`.
+
+The [persistent LP study](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/budget/README.md#persistent-highs)
+found the largest gains when changes in margins triggered many new cuts.
+Fully compiled LPs showed smaller gains.
+
 ### Quadratic ellipsoid formulations
 
 `QuadraticEllipsoidAtom(..., formulation="auto")` proposes the spectral SOCP
@@ -492,8 +547,9 @@ print(model.solve_report.oracle_stats)  # calls, iterations, seconds per atom
 and `constraint_check_seconds` are disjoint wall-clock phases. The remaining
 time is available as `timing.overhead_seconds`. `solver_core_seconds` is a subset
 of master time, or `None` when any solver call omits it.
-`cut_build_seconds` includes pool selection, duplicate checks and master
-rebuilds for cuts.
+`cut_build_seconds` includes pool selection, duplicate checks and CVXPY
+master rebuilds for cuts. Native LP updates and cut synchronization are
+part of `master_solve_seconds`.
 `final_verification_seconds` is the terminal oracle pass plus the master
 constraint check: it overlaps oracle/check time and must not be added again.
 Compilation's nominal solve and screening oracle times are subsets of its total.

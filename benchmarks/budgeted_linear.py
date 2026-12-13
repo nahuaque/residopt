@@ -29,7 +29,7 @@ ARMS = (
 )
 
 
-def instance(seed, crowded):
+def instance(seed, crowded, *, spread=0.02):
     rng = np.random.default_rng(seed)
     m, n = 96, 48
     nominal = rng.uniform(0.4, 1.6, (m, n))
@@ -45,11 +45,11 @@ def instance(seed, crowded):
         fraction = rng.uniform(0.455, 0.485, m)
     cap = nominal.sum(axis=1) * fraction
     price = rng.uniform(0.6, 1.4, n)
-    updates = np.vstack([price, price * rng.uniform(0.98, 1.02, (5, n))])
+    updates = np.vstack([price, price * rng.uniform(1 - spread, 1 + spread, (5, n))])
     return nominal, extra, cap, updates
 
 
-def trial(arm, nominal, extra, cap, updates):
+def trial(arm, nominal, extra, cap, updates, *, backend="cvxpy"):
     m, n = nominal.shape
     start = perf_counter()
     x = cp.Variable(n)
@@ -89,7 +89,10 @@ def trial(arm, nominal, extra, cap, updates):
                 BudgetedLinearAtom(str(i), nominal[i], extra[i], 2.5, cap[i])
                 for i in range(m)
             ]
-        compiler = ResidualCompiler(batch_budget=arm in ("batched", "screened"))
+        compiler = ResidualCompiler(
+            batch_budget=arm in ("batched", "screened", "cuts"),
+            max_cone_score=0 if arm == "cuts" else None,
+        )
         opts = dict(
             x=x,
             objective=margin @ x,
@@ -108,7 +111,7 @@ def trial(arm, nominal, extra, cap, updates):
         compiled = m - len(model.oracle_atoms)
 
     objectives = []
-    cuts = 0
+    cuts = rounds = builds = reuses = 0
     worst = -np.inf
     for price in updates:
         margin.value = price
@@ -117,8 +120,17 @@ def trial(arm, nominal, extra, cap, updates):
             if model.status != cp.OPTIMAL:
                 raise RuntimeError(model.status)
         else:
-            objective = model.solve(robust_tolerance=TOLERANCE, **SOLVER)
-            cuts += model.solve_report.cuts_added
+            objective = model.solve(
+                backend=backend, robust_tolerance=TOLERANCE, **SOLVER
+            )
+            report = model.solve_report
+            if not report.robust_feasible or report.master_status != cp.OPTIMAL:
+                raise RuntimeError(f"unverified master for {arm}")
+            cuts += report.cuts_added
+            rounds += report.rounds
+            if report.highs is not None:
+                builds += report.highs.builds
+                reuses += report.highs.reuses
         # Audit original rows independently of the compiler and LP dual.
         y = x.value
         top = np.sort(np.maximum(extra * y, 0), axis=1)
@@ -134,7 +146,7 @@ def trial(arm, nominal, extra, cap, updates):
         objectives.append(objective)
         if len(objectives) == 1:
             cold = perf_counter() - start
-    return objectives, dict(
+    result = dict(
         arm=arm,
         compiled=compiled,
         cuts=cuts,
@@ -142,14 +154,60 @@ def trial(arm, nominal, extra, cap, updates):
         cold_seconds=cold,
         total_seconds=perf_counter() - start,
     )
+    if backend == "persistent_highs":
+        if builds != 1 or builds + reuses != rounds:
+            raise RuntimeError(f"expected a single persistent LP for {arm}")
+    if arm != "vectorized":
+        result.update(
+            backend=backend,
+            rounds=rounds,
+            builds=builds if backend == "persistent_highs" else None,
+            reuses=reuses if backend == "persistent_highs" else None,
+        )
+    return objectives, result
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--csv", type=Path, required=True)
-    args = parser.parse_args()
-    if args.csv.exists():
-        parser.error("Choose a new CSV path")
+def compare_backends():
+    """Rotate all six plan/backend pairs, including cut-intensive updates."""
+    pairs = [
+        (arm, backend)
+        for arm in ("batched", "screened", "cuts")
+        for backend in ("cvxpy", "persistent_highs")
+    ]
+    results = []
+    for arm, backend in pairs:
+        trial(arm, *instance(0, False), backend=backend)
+    for case in ("few", "crowded", "shifting"):
+        for i in range(len(pairs)):
+            seed = 9200 + i
+            data = instance(
+                seed, case != "few", spread=0.35 if case == "shifting" else 0.02
+            )
+            values, rows = [], []
+            # Rotate pairs as units and run each order in both directions.
+            shift = 2 * (i // 2)
+            order = pairs[shift:] + pairs[:shift]
+            if i % 2:
+                order.reverse()
+            for arm, backend in order:
+                objectives, row = trial(arm, *data, backend=backend)
+                values.append(objectives)
+                rows.append(dict(case=case, seed=seed, **row))
+            gap = np.ptp(values, axis=0).max()
+            if not np.isfinite(gap) or gap > TOLERANCE:
+                raise RuntimeError(f"objective mismatch for {case} seed {seed}")
+            results.extend(dict(r, max_objective_spread=gap) for r in rows)
+        for arm, backend in pairs:
+            times = [
+                r["total_seconds"]
+                for r in results
+                if (r["case"], r["arm"], r["backend"]) == (case, arm, backend)
+            ]
+            print(case, arm, backend, f"{median(times) * 1000:.2f} ms")
+    return results
+
+
+def compare_batching():
     results = []
     for arm in ARMS:
         trial(arm, *instance(0, False))
@@ -162,6 +220,8 @@ def main():
             for arm in ARMS[index:] + ARMS[:index]:
                 objectives, row = trial(arm, *data)
                 values.append(objectives)
+                for field in ("backend", "rounds", "builds", "reuses"):
+                    row.pop(field, None)
                 results.append(dict(case=case, seed=seed, **row))
             if np.ptp(values, axis=0).max() > TOLERANCE:
                 raise RuntimeError(f"objective mismatch for {case} seed {seed}")
@@ -172,6 +232,21 @@ def main():
                 if r["case"] == case and r["arm"] == arm
             ]
             print(case, arm, f"{median(times) * 1000:.2f} ms")
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--csv", type=Path, required=True)
+    parser.add_argument(
+        "--persistent",
+        action="store_true",
+        help="compare CVXPY and persistent HiGHS for three LP plans",
+    )
+    args = parser.parse_args()
+    if args.csv.exists():
+        parser.error("Choose a new CSV path")
+    results = compare_backends() if args.persistent else compare_batching()
     args.csv.parent.mkdir(exist_ok=True, parents=True)
     with args.csv.open("x", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=results[0], lineterminator="\n")

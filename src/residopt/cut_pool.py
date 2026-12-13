@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 import numpy as np
+from scipy import sparse
 
 from .validation import nonnegative_integer
 
@@ -45,6 +46,9 @@ type ScenarioKey = tuple[str, tuple[float, ...]]
 class Scenario:
     atom_id: str
     point: np.ndarray  # The oracle result already owns an immutable snapshot.
+    # Optional native row in decision coordinates. Other cuts are canonicalized
+    # with the permanent master, including cuts supplied by custom atoms.
+    row: tuple[sparse.csr_matrix, float] | None = None
 
     def key(self) -> ScenarioKey:
         # Numeric equality also treats positive and negative zero as equal.

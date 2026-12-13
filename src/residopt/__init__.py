@@ -34,7 +34,7 @@ from .cost import (
 )
 from .oracles import OracleResult
 from .cut_pool import CutPoolPolicy
-from .diagnostics import CompilationTiming, OracleStats, SolveTiming
+from .diagnostics import CompilationTiming, HighsStats, OracleStats, SolveTiming
 
 __all__ = [
     "AtomDescription",
@@ -47,6 +47,7 @@ __all__ = [
     "CompilationTiming",
     "CostEstimate",
     "CutPoolPolicy",
+    "HighsStats",
     "EllipsoidSupportAtom",
     "OracleCostEstimate",
     "OracleResult",

@@ -16,6 +16,7 @@ from ._budget_batch import (
     can_batch_budget,
     verification_groups,
 )
+from ._highs import PersistentHighs, options as highs_options
 from .atoms import (
     AtomDescription,
     QuadraticEllipsoidAtom,
@@ -31,7 +32,7 @@ from .cost import (
     compilation_exclusion,
 )
 from .cut_pool import CutPoolPolicy, Scenario, ScenarioKey, select_cuts
-from .diagnostics import CompilationTiming, OracleStats, SolveTiming
+from .diagnostics import CompilationTiming, HighsStats, OracleStats, SolveTiming
 from .oracles import OracleResult, checked_result
 from .validation import nonnegative_scalar, positive_integer, positive_scalar
 
@@ -72,6 +73,7 @@ class SolveReport:
     cuts_retained: int = 0
     cuts_discarded: int = 0
     duplicates_skipped: int = 0
+    highs: HighsStats | None = None
 
     @property
     def cut_pool_size(self) -> int:
@@ -177,6 +179,7 @@ class CompiledModel:
     # Only scenario cuts have entries. Recovery can append permanent
     # counterparts after cuts, so the pool need not be a contiguous suffix.
     _cuts: dict[int, Scenario] = field(default_factory=dict, init=False, repr=False)
+    _highs: PersistentHighs | None = field(default=None, init=False, repr=False)
     solve_report: SolveReport | None = field(default=None, init=False)
     compilation_timing: CompilationTiming = field(
         default_factory=CompilationTiming, init=False
@@ -207,13 +210,28 @@ class CompiledModel:
     def screened_violated_count(self) -> int:
         return sum(screened.violated for screened in self.screened_atoms)
 
-    def solve_master(self, **kwargs: Any) -> float:
+    def _backend(self, backend: str, kwargs: dict) -> PersistentHighs | None:
+        if backend == "cvxpy":
+            self._highs = None
+            return None
+        if backend != "persistent_highs":
+            raise ValueError("backend must be 'cvxpy' or 'persistent_highs'")
+        opts, warm_start = highs_options(**kwargs)
+        if self._highs is None:
+            self._highs = PersistentHighs()
+        self._highs.begin(opts, warm_start)
+        return self._highs
+
+    def solve_master(self, *, backend: str = "cvxpy", **kwargs: Any) -> float:
         """Solve only the current master, with no claim of robust feasibility.
 
         Preserves CVXPY's ordinary status and return-value behavior. Useful for
         timing or deliberately working with an incomplete relaxation.
         """
         self.solve_report = None
+        highs = self._backend(backend, kwargs)
+        if highs is not None:
+            return float(highs.solve(self.problem, self.x, self._cuts))
         return float(self.problem.solve(**kwargs))
 
     def _retain_cuts(self, policy: CutPoolPolicy) -> set[ScenarioKey]:
@@ -310,6 +328,7 @@ class CompiledModel:
         max_rounds: int = 100,
         recover_unbounded: bool = True,
         cut_pool: CutPoolPolicy = CutPoolPolicy(),
+        backend: str = "cvxpy",
         **kwargs: Any,
     ) -> float:
         """Solve, add violated oracle cuts, and verify every original atom.
@@ -324,6 +343,9 @@ class CompiledModel:
         By default all scenario cuts persist. Pass a CutPoolPolicy to limit
         carryover at entry or suppress duplicate scenarios. The final master
         retains every cut installed during this call until the next solve.
+
+        For continuous LPs, backend="persistent_highs" reuses a native
+        HiGHS master across rounds and calls. Pass it on each solve.
         """
         self.solve_report = None
         robust_tolerance = positive_scalar(robust_tolerance, "robust_tolerance")
@@ -349,6 +371,7 @@ class CompiledModel:
         objective: float | None = None
         recovered_atoms: tuple[str, ...] = ()
         solve_started = perf_counter()
+        highs = self._backend(backend, kwargs)
         phases = dict.fromkeys(
             (
                 "master_solve_seconds",
@@ -393,6 +416,7 @@ class CompiledModel:
                 cuts_retained=cuts_retained,
                 cuts_discarded=initial_size - cuts_retained,
                 duplicates_skipped=duplicates_skipped,
+                highs=highs.stats if highs is not None else None,
                 timing=SolveTiming(
                     total_seconds=perf_counter() - solve_started,
                     solver_core_seconds=solver_core_seconds,
@@ -452,7 +476,10 @@ class CompiledModel:
             round_oracle_start = phases["oracle_seconds"]
             try:
                 with measure("master_solve_seconds"):
-                    value = self.problem.solve(**kwargs)
+                    if highs is None:
+                        value = self.problem.solve(**kwargs)
+                    else:
+                        value = highs.solve(self.problem, self.x, self._cuts)
                 master_status = self.problem.status
             except cp.error.SolverError as exc:
                 solver_core_seconds = None
@@ -565,7 +592,16 @@ class CompiledModel:
                             seen.add(key)
                         if round_number == max_rounds:
                             continue
-                        cut = atom.scenario_cut(self.x, result.point)
+                        if (
+                            highs is not None
+                            and can_batch_budget(atom)
+                            and self.x.sparse_idx is None
+                        ):
+                            row, rhs = atom._scenario_row(result.point)
+                            scenario = replace(scenario, row=(row, rhs))
+                            cut = (row @ self.x)[0] <= rhs
+                        else:
+                            cut = atom.scenario_cut(self.x, result.point)
                         new_cuts.append((scenario, cut))
                 except RobustSolveError:
                     raise
@@ -594,6 +630,8 @@ class CompiledModel:
                             np.all(np.isfinite(v)) and np.all(v <= robust_tolerance)
                             for v in violations
                         )
+                        if highs is not None:
+                            valid = valid and highs.bound_violation <= robust_tolerance
                 except ValueError:
                     valid = False
                 final_verification_seconds = (

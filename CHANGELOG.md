@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add opt-in `backend="persistent_highs"` for repeated continuous LP solves.
+  Update costs, bounds and built-in budget cuts in place and report native
+  work in `solve_report.highs`. CVXPY remains the default. Declare
+  `highspy` directly at the minimum version already required by CVXPY.
+  See the [paired comparison](docs/benchmark_validation/budget/README.md#persistent-highs).
 - Add `BudgetedLinearAtom` for one-sided coefficient uncertainty with dense
   or sparse input vectors. Scenarios use nonzero deviation columns in sorted
   order. Rows with no deviations return an empty scenario.

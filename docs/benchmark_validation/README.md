@@ -4,6 +4,8 @@
 
 The [budgeted LP study](budget/README.md) compares batched assembly and
 verification against individual rows and a vectorized product-mix LP.
+The [persistent HiGHS comparison](budget/README.md#persistent-highs)
+measures the effect of keeping the native solver across cuts and updates.
 
 ## 0.3.0 results
 

@@ -29,15 +29,19 @@ def main():
         solver="HIGHS",
     )
     assert model.budget_batches == (("machining", "assembly"),)
-    for price, expected in [(-1.0, 9.0), (2.0, 13.0)]:
+    for step, (price, expected) in enumerate([(-1.0, 9.0), (2.0, 13.0), (3.0, 15.0)]):
         margin.value = [3.0, 3.0, price]
-        value = model.solve(solver="HIGHS", robust_tolerance=1e-6)
+        value = model.solve(backend="persistent_highs", robust_tolerance=1e-6)
         report = model.solve_report
         assert report.robust_feasible and len(report.checks) == 3
         assert np.isclose(value, expected, atol=1e-6, rtol=0)
-        assert report.cuts_added == int(price > 0)
+        assert report.cuts_added == int(step == 1)
+        assert report.cuts_retained == int(step == 2)
+        assert report.highs.builds == int(step == 0)
+        assert report.highs.reuses == report.rounds - report.highs.builds
         print(
-            f"Margin {value:.2f}, quantities {x.value.tolist()}, new cuts {report.cuts_added}"
+            f"Margin {value:.2f}, quantities {x.value.tolist()}, new cuts {report.cuts_added}, "
+            f"native LP reuses {report.highs.reuses}"
         )
 
 

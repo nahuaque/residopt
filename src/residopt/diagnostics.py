@@ -4,6 +4,19 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
+class HighsStats:
+    """Native work during one persistent solve, summed over master rounds."""
+
+    builds: int = 0
+    reuses: int = 0
+    costs_updated: int = 0
+    row_bounds_updated: int = 0
+    column_bounds_updated: int = 0
+    cuts_appended: int = 0
+    cuts_deleted: int = 0
+
+
+@dataclass(frozen=True)
 class CompilationTiming:
     """Total compilation time, including the optional nominal screen.
 
@@ -30,7 +43,8 @@ class SolveTiming:
     """Wall-clock phase times and explicitly overlapping diagnostic subsets.
 
     master_solve, oracle, cut_build, recovery, and constraint_check are disjoint.
-    cut_build includes retention, duplicate checks and master rebuilds for cuts.
+    cut_build includes retention, duplicate checks and CVXPY rebuilds for cuts.
+    master_solve includes native HiGHS updates and cut synchronization.
     solver_core is a subset of master_solve (None if any solver omits its time).
     final_verification is the terminal oracle pass plus its constraint check,
     so is already included in oracle and constraint_check. It is zero if the

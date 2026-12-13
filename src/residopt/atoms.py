@@ -394,6 +394,12 @@ class BudgetSupportAtom(_AtomMethods):
         point = validate_point(point, self.uncertainty_dimension, self.Gamma)
         return point @ (self.S @ x + self.s0) <= self.g @ x + self.h
 
+    def _scenario_row(self, point: np.ndarray) -> tuple[sparse.csr_matrix, float]:
+        point = validate_point(point, self.uncertainty_dimension, self.Gamma)
+        return sparse.csr_matrix(point @ self.S - self.g), self.h - float(
+            point @ self.s0
+        )
+
 
 @dataclass
 class BudgetedLinearAtom(_AtomMethods):
@@ -475,10 +481,9 @@ class BudgetedLinearAtom(_AtomMethods):
         support = float(slopes @ point)
         return self._support_result(x, point, support, support, tolerance)
 
-    def scenario_cut(self, x: cp.Expression, point: Any) -> Any:
-        self.validate_x(x)
+    def _scenario_row(self, point: np.ndarray) -> tuple[sparse.csr_matrix, float]:
         point = validate_point(point, self.uncertainty_dimension, self.budget)
-        lhs = (self.nominal.matrix() @ x)[0]
+        row = self.nominal.matrix()
         if point.any():
             deviations = self.deviations
             active = np.flatnonzero(point)
@@ -490,8 +495,13 @@ class BudgetedLinearAtom(_AtomMethods):
                 ),
                 shape=(1, deviations.size),
             )
-            lhs += (cut @ x)[0]
-        return lhs <= self.rhs
+            row = row + cut
+        return row, self.rhs
+
+    def scenario_cut(self, x: cp.Expression, point: Any) -> Any:
+        self.validate_x(x)
+        row, rhs = self._scenario_row(point)
+        return (row @ x)[0] <= rhs
 
 
 _SDP_TEMPLATE = "s_lemma_quadratic_ellipsoid_sdp"

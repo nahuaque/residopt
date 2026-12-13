@@ -391,6 +391,7 @@ version = "0.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "cvxpy" },
+    { name = "highspy" },
     { name = "numpy" },
     { name = "scipy" },
 ]
@@ -410,6 +411,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "cvxpy", specifier = ">=1.9.2" },
+    { name = "highspy", specifier = ">=1.14.0" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "scikit-learn", marker = "extra == 'benchmarks'", specifier = ">=1.9.0" },
     { name = "scipy", specifier = ">=1.13" },
