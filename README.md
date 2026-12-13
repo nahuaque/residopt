@@ -100,7 +100,8 @@ Supported constraints and strategies
 - [Sparse budgeted linear rows](#budgeted-linear-programs) with batched
   LP compilation and verification in the development version.
 - Opt-in [adaptive promotion](#adaptive-promotion) of repeatedly violated
-  budget rows to exact LP constraints in the development version.
+  budget rows to exact LP constraints in the development version, with
+  an experimental [cost-aware policy](#cost-aware-promotion).
 - A [strategy selector for robust LPs](#strategy-selector-for-robust-lps)
   that chooses which budget rows to compile, screen or enforce with cuts.
 - Single quadratic payloads over ellipsoids as exact spectral SOCP or S-lemma
@@ -425,6 +426,44 @@ one promotion round beat cuts alone in 37 of 40 trials. Nominal screening
 was faster in 38 of 40 comparisons with promotion. Try screening first
 when the nominal solution predicts which limits will bind.
 
+### Cost-aware promotion
+
+On a sequence of LPs, a permanent rewrite might save several separation
+rounds or trigger a costly rebuild just before the workload ends. Use
+`CostAwarePromotionPolicy` to compare those costs on the current model.
+
+```python
+from residopt import CostAwarePromotionPolicy, ResidualCompiler
+
+compiler = ResidualCompiler(
+    expected_resolves=18,
+    budget_promotion=CostAwarePromotionPolicy(),
+)
+```
+
+Include the first solve in `expected_resolves`. Reuse the compiled model
+and backend for the sequence. Each verified `solve()` consumes one slot.
+Failed attempts and `solve_master()` consume none. At or beyond the last
+expected solve, the policy keeps generating cuts. With the default
+`expected_resolves=1` it never promotes.
+
+From the second violation onward, the policy estimates how much separation
+time each eligible row could save over the remaining solves. It charges
+for extra LP variables and one shared rebuild. A rejected row receives
+a cut and can qualify again. The policy allows multiple batches unless
+you set `max_batches`. Certificate checks, unbounded-master recovery and
+final verification apply as usual.
+
+Inspect `model.solve_report.promotion_decisions` for the remaining horizon,
+per-row estimates in seconds, rebuild estimate, selected IDs and reason.
+The decisions are proposals. `model.solve_report.promotions` records the
+changes actually installed.
+
+This is experimental. The [cost comparison](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/budget/README.md#cost-aware-promotion)
+found fewer rebuilds than unlimited promotion and no clear speed advantage
+over the one-batch rule. Use the latter as a baseline when evaluating
+your workload.
+
 ### Strategy selector for robust LPs
 
 Use the development version's `LPStrategySelector` when you have a
@@ -680,8 +719,9 @@ phases. The remaining time is available as `timing.overhead_seconds`.
 `solver_core_seconds` is a subset
 of master time, or `None` when any solver call omits it.
 `cut_build_seconds` includes pool selection, duplicate checks and CVXPY
-master rebuilds for cuts. `promotion_seconds` covers installing the exact LPs,
-retiring their cuts and installing other pending cuts in the same round.
+master rebuilds for cuts. `promotion_seconds` covers cost comparisons,
+installing exact LPs, retiring their cuts and installing other pending
+cuts in the same round.
 Native LP updates, rebuilds and cut synchronization are part of
 `master_solve_seconds`.
 `final_verification_seconds` is the terminal oracle pass plus the master

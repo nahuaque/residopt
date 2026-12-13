@@ -14,6 +14,29 @@ class BudgetPromotion:
 
 
 @dataclass(frozen=True)
+class PromotionEstimate:
+    """Estimated future separation savings and LP cost for one eligible row."""
+
+    atom_id: str
+    auxiliary_variables: int
+    avoided_seconds: float
+    expansion_seconds: float
+
+
+@dataclass(frozen=True)
+class PromotionDecision:
+    """One cost comparison, before committing any changes to the master."""
+
+    solve_number: int
+    round_number: int
+    remaining_solves: int
+    estimates: tuple[PromotionEstimate, ...]
+    rebuild_seconds: float
+    selected_atoms: tuple[str, ...]
+    reason: str
+
+
+@dataclass(frozen=True)
 class HighsStats:
     """Native work during one persistent solve, summed over master rounds."""
 

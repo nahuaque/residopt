@@ -138,6 +138,11 @@ freezing, one batch and unlimited batches, varying the remaining horizon
 and the persistence of bottlenecks. Hold out problem families such as
 blending and routing before drawing broader conclusions.
 
+The [follow-up benchmark](README.md#cost-aware-promotion) tests the first
+version of this policy on fresh product mixes. It avoided most later
+rebuilds relative to unlimited promotion. The one-batch rule remained
+competitive, especially for mixed widths.
+
 ## Reproduce
 
 Run the [audit](../../../benchmarks/promotion_audit.py) in a source checkout

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add experimental `CostAwarePromotionPolicy` for budget rows. Compare
+  measured separation work over the remaining solves with LP expansion
+  and a shared rebuild. Inspect proposals in `solve_report.promotion_decisions`.
+  See the [benchmark](docs/benchmark_validation/budget/README.md#cost-aware-promotion).
 - Add opt-in `LPStrategySelector` for batched budget LPs with HiGHS.
   Choose full compilation, nominal screening, retained cuts or adaptive
   promotion. Inspect the initial choice in `model.lp_selection`.

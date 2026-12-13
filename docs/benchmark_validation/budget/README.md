@@ -271,3 +271,100 @@ Run from the checkout with a fresh output path.
 ```bash
 uv run python benchmarks/budgeted_linear.py --selector --csv tmp/benchmarks/lp-selector.csv
 ```
+
+## Cost-aware promotion
+
+The [research assessment](research.md) found that continuing to promote
+every repeatedly violated row could make later solves slower. On 98 fresh
+product-mix sequences, the cost rule still promoted 403 rows after solve
+one in 43 sequences. It triggered **109 later rebuilds** compared with 633
+under unlimited promotion. Its geometric mean time was 22% lower than
+unlimited promotion and 26% lower than cuts alone.
+
+**One batch remains a strong baseline.** The cost rule took 0.993 times
+the one-batch time by geometric mean of paired ratios. It won 36 of 98
+comparisons and took 15.78 seconds in total against 15.44 seconds for one
+batch. It helped on longer sequences with few bottlenecks and shifting
+margins, but cost 9% more by geometric mean on the long mixed-width
+sequences. Screening had the lowest median time in six of seven cases.
+
+Median milliseconds per sequence across 14 seeds from the
+[raw measurements](cost_aware.csv), including setup and all solves.
+
+| Limits and margin changes | Solves | Full LP | Screened | Cuts | One batch | Unlimited | Frozen | Cost-aware |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Few, small | 6 | 43.40 | 27.07 | 34.60 | 29.94 | 30.24 | 30.42 | 30.79 |
+| Crowded, small | 6 | 66.89 | 47.73 | 64.15 | 52.94 | 76.67 | 59.21 | 54.15 |
+| Few, large | 6 | 80.61 | 30.58 | 66.05 | 33.72 | 35.37 | 33.97 | 33.76 |
+| Crowded, large | 6 | 135.49 | 102.54 | 121.83 | 110.14 | 185.81 | 109.53 | 107.50 |
+| Few, large | 18 | 222.70 | 63.78 | 158.62 | 68.13 | 70.40 | 67.95 | 68.97 |
+| Crowded, large | 18 | 402.20 | 293.63 | 373.88 | 322.04 | 527.54 | 325.57 | 308.01 |
+| Crowded, mixed widths, large | 18 | 988.82 | 588.37 | 572.73 | 444.21 | 898.35 | 455.39 | 509.87 |
+
+### Decision rule
+
+The [policy](../../../src/residopt/_promotion.py) starts with the same
+eligibility checks and violation threshold as one-batch promotion. For a
+cut-only round, it splits the measured time for the violating oracle pass,
+cut handling and the following master solve equally among all installed
+cuts in that round. This counts shared work once. It excludes the first
+master, the terminal verification and rounds that install exact LPs.
+
+Let $T_i$ be the accumulated share in seconds for row $i$, $s$ the number
+of verified solves so far plus the current solve, $H$ the expected number
+of solves remaining after this one, floored at zero, and $d_i$ the number
+of uncertain coordinates. For a candidate row, estimate
+
+- avoided separation time as $T_i H / s$,
+- LP expansion time as $(d_i + 1)(a + (H + 1)b)$, covering setup and
+  carrying the new variables in the next master and future solves.
+
+The default allowances are $a = 5$ microseconds for setup and $b = 1$
+microsecond per solve per auxiliary variable. These are tunable heuristics
+(`setup_seconds_per_auxiliary` and `solve_seconds_per_auxiliary`, in seconds).
+The first successful master time on the backend, updated after a structural
+rebuild, estimates the shared rebuild cost. Set `rebuild_seconds` to
+override it. Switching between CVXPY and persistent HiGHS resets timing
+evidence. The solve count and committed violation counts persist.
+
+Keep rows with strictly positive estimated savings after expansion. Promote
+those rows together only if their combined savings exceed one rebuild.
+Every other violated candidate gets a cut. Reconsider it on the next new
+violation. No promotion occurs when $H=0$. All original rows still undergo
+verification on every solve. A decision in `solve_report.promotion_decisions`
+can precede a failed installation. The separate `promotions` field records
+installed counterparts.
+
+### Evaluation and limits
+
+- Seeds 9800–9813 use 96 resources, 48 products and 12 uncertain
+  coefficients per row. The mixed case uses 120 resources, 52 products
+  and alternating widths of 6 and 44. Changes are within 2% or 35% of
+  the initial margins. The two horizons share the first six solves for
+  corresponding seeds and cases. The policy sees the expected length,
+  with no access to future updates.
+- The [benchmark](../../../benchmarks/budgeted_linear.py) uses the same
+  generator, hardware, software, solver options and timing boundaries as
+  the earlier promotion study. Each plan runs once per input on persistent
+  HiGHS after an untimed warmup. Rotating and reversing the order puts
+  each plan in each position twice. The frozen plan allows unlimited
+  promotion on solve one, then disables further promotions. The cost rule
+  applies from solve one, so this comparison measures whole policies.
+- The CSV records all installed rows and batches, with separate counts for
+  solves after the first. The cost rule made 1,330 batch decisions covering
+  4,400 candidate evaluations, including reconsiderations. All 7,644 solves
+  passed independent robust, box and objective checks at 1e-6. Maximum
+  violation was below 1.1e-10 and maximum paired objective spread below
+  2.6e-11. The benchmark checks installed promotions against decisions and
+  audits cut counts and native builds.
+- Equal shares approximate which rows cause extra rounds. Retained cuts
+  can eliminate future violations and LP expansion can alter later solver
+  work. The rates have no independent calibration. Wall-clock noise can
+  change the selected rows. One run per input on a single synthetic family
+  gives little evidence for small differences or transfer to other LPs.
+
+Reproduce with a fresh output path.
+
+```bash
+uv run --locked python benchmarks/budgeted_linear.py --cost-aware --csv tmp/benchmarks/cost-aware.csv
+```

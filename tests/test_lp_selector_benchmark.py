@@ -72,3 +72,25 @@ def test_default_policy_covers_the_measured_workloads(case, monkeypatch):
     if case == "mixed":
         assert 0 < row["compiled"] < row["active"]
         assert row["compiled_aux"] == row["compiled"] * 7
+
+
+def test_cost_comparison_audits_horizon_builds_and_freeze(monkeypatch):
+    monkeypatch.setattr(
+        study, "SOLVER", {k: v for k, v in study.SOLVER.items() if k != "threads"}
+    )
+    data = study.instance(9800, True, m=16, n=12, widths=(4, 8), spread=0.35, solves=4)
+    values = []
+    for arm in study.COST_ARMS:
+        objectives, row = study.trial(
+            arm, *data, backend="persistent_highs", track_cost=True
+        )
+        values.append(objectives)
+        assert row["solves"] == len(objectives) == 4
+        assert row["builds"] == row["promotion_batches"] + 1
+        assert row["later_batches"] <= row["later_promoted"] <= row["promoted"]
+        if arm == "frozen":
+            assert row["later_promoted"] == 0
+        if arm == "cost_aware":
+            assert row["candidates"] >= row["decisions"] > 0
+            assert row["promoted"] <= row["candidates"]
+    assert np.ptp(values, axis=0).max() <= study.TOLERANCE

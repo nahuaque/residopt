@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import log
+from numbers import Real
 
 from .certificates import CertificateLabel, Strategy
-from .validation import positive_integer, positive_scalar
+from .validation import nonnegative_scalar, positive_integer, positive_scalar
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -30,6 +31,35 @@ class BudgetPromotionPolicy:
             object.__setattr__(
                 self, "max_batches", positive_integer(self.max_batches, "max_batches")
             )
+
+
+@dataclass(frozen=True, kw_only=True)
+class CostAwarePromotionPolicy(BudgetPromotionPolicy):
+    """Require estimated savings over future solves to pay for promotion.
+
+    All rates are in seconds. By default the model measures the shared
+    rebuild cost locally. The per-auxiliary rates are tunable heuristics
+    for emitting the counterpart and carrying it in subsequent solves.
+    """
+
+    max_batches: int | None = None
+    rebuild_seconds: float | None = None
+    setup_seconds_per_auxiliary: float = 5e-6
+    solve_seconds_per_auxiliary: float = 1e-6
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        for name in (
+            "rebuild_seconds",
+            "setup_seconds_per_auxiliary",
+            "solve_seconds_per_auxiliary",
+        ):
+            value = getattr(self, name)
+            if name == "rebuild_seconds" and value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, Real):
+                raise ValueError(f"{name} must be a nonnegative real number")
+            object.__setattr__(self, name, nonnegative_scalar(value, name))
 
 
 @dataclass(frozen=True)

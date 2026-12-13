@@ -14,6 +14,7 @@ from residopt import (
     BudgetedLinearAtom,
     BudgetPromotionPolicy,
     BudgetSupportAtom,
+    CostAwarePromotionPolicy,
     LPStrategySelector,
     ResidualCompiler,
 )
@@ -35,6 +36,16 @@ ARMS = (
 )
 PROMOTION_ARMS = ("batched", "screened", "cuts", "adaptive", "unlimited")
 SELECTOR_ARMS = ("batched", "screened", "cuts", "adaptive", "selector")
+COST_ARMS = (*PROMOTION_ARMS, "frozen", "cost_aware")
+COST_CASES = {
+    "few": (96, 48, 12, False, 0.02, 6),
+    "crowded": (96, 48, 12, True, 0.02, 6),
+    "few_shifting": (96, 48, 12, False, 0.35, 6),
+    "shifting": (96, 48, 12, True, 0.35, 6),
+    "few_long": (96, 48, 12, False, 0.35, 18),
+    "shifting_long": (96, 48, 12, True, 0.35, 18),
+    "mixed_long": (120, 52, (6, 44), True, 0.35, 18),
+}
 
 # Separate test seeds and shapes from the pilot used to choose size limits.
 # Each tuple gives resources, products, uncertain widths, crowded limits,
@@ -73,8 +84,21 @@ def instance(seed, crowded, *, spread=0.02, m=96, n=48, widths=12, solves=6):
     return nominal, extra, cap, updates
 
 
-def trial(arm, nominal, extra, cap, updates, *, backend="cvxpy", track_promotion=False):
-    track_promotion = track_promotion or arm in ("adaptive", "unlimited", "selector")
+def trial(
+    arm,
+    nominal,
+    extra,
+    cap,
+    updates,
+    *,
+    backend="cvxpy",
+    track_promotion=False,
+    track_cost=False,
+):
+    track_cost = track_cost or arm in ("cost_aware", "frozen")
+    track_promotion = (
+        track_promotion or track_cost or arm in ("adaptive", "unlimited", "selector")
+    )
     m, n = nominal.shape
     start = perf_counter()
     x = cp.Variable(n)
@@ -117,10 +141,12 @@ def trial(arm, nominal, extra, cap, updates, *, backend="cvxpy", track_promotion
         policy = None
         if arm == "adaptive":
             policy = BudgetPromotionPolicy()
-        elif arm == "unlimited":
+        elif arm in ("unlimited", "frozen"):
             policy = BudgetPromotionPolicy(max_batches=None)
+        elif arm == "cost_aware":
+            policy = CostAwarePromotionPolicy()
         compiler = ResidualCompiler(
-            batch_budget=arm in PROMOTION_ARMS or arm == "selector",
+            batch_budget=arm in COST_ARMS or arm == "selector",
             max_cone_score=0 if arm == "cuts" else None,
             budget_promotion=policy,
             strategy_selector=LPStrategySelector() if arm == "selector" else None,
@@ -159,6 +185,7 @@ def trial(arm, nominal, extra, cap, updates, *, backend="cvxpy", track_promotion
     objectives = []
     cuts = rounds = builds = reuses = 0
     promotions = batches = retired = 0
+    later_promoted = later_batches = decisions = candidates = 0
     worst = -np.inf
     for price in updates:
         margin.value = price
@@ -167,6 +194,9 @@ def trial(arm, nominal, extra, cap, updates, *, backend="cvxpy", track_promotion
             if model.status != cp.OPTIMAL:
                 raise RuntimeError(model.status)
         else:
+            if arm == "frozen" and len(objectives) == 1:
+                # Same intervention as promotion_audit.py, after solve one.
+                model._violation_counts.clear()
             objective = model.solve(
                 backend=backend, robust_tolerance=TOLERANCE, **SOLVER
             )
@@ -188,6 +218,29 @@ def trial(arm, nominal, extra, cap, updates, *, backend="cvxpy", track_promotion
             if report.highs is not None:
                 builds += report.highs.builds
                 reuses += report.highs.reuses
+            if track_cost:
+                if objectives:
+                    later_promoted += len(report.promotions)
+                    later_batches += len({p.round_number for p in report.promotions})
+                if len(report.checks) != m:
+                    raise RuntimeError("missing original row verification")
+                if arm == "cost_aware":
+                    selected = []
+                    for decision in report.promotion_decisions:
+                        decisions += 1
+                        candidates += len(decision.estimates)
+                        if (
+                            decision.remaining_solves
+                            != len(updates) - len(objectives) - 1
+                        ):
+                            raise RuntimeError("incorrect horizon")
+                        if decision.selected_atoms and not decision.remaining_solves:
+                            raise RuntimeError("promotion on the final solve")
+                        selected.extend(decision.selected_atoms)
+                    if tuple(selected) != report.promoted_atoms:
+                        raise RuntimeError(
+                            "promotion decisions disagree with installed rows"
+                        )
         # Audit original rows independently of the compiler and LP dual.
         y = x.value
         top = np.sort(np.maximum(extra * y, 0), axis=1)
@@ -220,6 +273,16 @@ def trial(arm, nominal, extra, cap, updates, *, backend="cvxpy", track_promotion
             promotion_batches=batches,
             retired=retired,
             final_cuts=cuts - retired,
+        )
+    if track_cost:
+        if arm == "frozen" and later_promoted:
+            raise RuntimeError("promotion after freeze")
+        result.update(
+            solves=len(updates),
+            later_promoted=later_promoted,
+            later_batches=later_batches,
+            decisions=decisions,
+            candidates=candidates,
         )
     if arm != "vectorized":
         result.update(
@@ -255,7 +318,10 @@ def compare_plans(arms, cases, first_seed):
     results = []
 
     def run(arm, data):
-        return trial(arm, *data, backend="persistent_highs", track_promotion=True)
+        options = {"track_cost": True} if "cost_aware" in arms else {}
+        return trial(
+            arm, *data, backend="persistent_highs", track_promotion=True, **options
+        )
 
     for arm in arms:
         run(arm, instance(0, False))
@@ -382,6 +448,11 @@ def main():
         help="compare fixed and adaptive LP plans on persistent HiGHS",
     )
     comparison.add_argument(
+        "--cost-aware",
+        action="store_true",
+        help="compare measured promotion costs with fixed plans and freezing after solve one",
+    )
+    comparison.add_argument(
         "--selector",
         action="store_true",
         help="evaluate the LP selector against four fixed plans on fresh seeds",
@@ -389,7 +460,9 @@ def main():
     args = parser.parse_args()
     if args.csv.exists():
         parser.error("Choose a new CSV path")
-    if args.selector:
+    if args.cost_aware:
+        results = compare_plans(COST_ARMS, COST_CASES, 9800)
+    elif args.selector:
         results = compare_plans(SELECTOR_ARMS, SELECTOR_CASES, 9600)
     elif args.promotion:
         results = compare_promotion()

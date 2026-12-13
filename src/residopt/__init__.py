@@ -27,6 +27,7 @@ from .compiler import (
 )
 from .cost import (
     BudgetPromotionPolicy,
+    CostAwarePromotionPolicy,
     CostEstimate,
     OracleCostEstimate,
     StrategyDecision,
@@ -41,6 +42,8 @@ from .diagnostics import (
     CompilationTiming,
     HighsStats,
     OracleStats,
+    PromotionDecision,
+    PromotionEstimate,
     SolveTiming,
 )
 
@@ -55,6 +58,7 @@ __all__ = [
     "CompiledAtom",
     "CompiledModel",
     "CompilationTiming",
+    "CostAwarePromotionPolicy",
     "CostEstimate",
     "CutPoolPolicy",
     "HighsStats",
@@ -64,6 +68,8 @@ __all__ = [
     "OracleCostEstimate",
     "OracleResult",
     "OracleStats",
+    "PromotionDecision",
+    "PromotionEstimate",
     "QuadraticEllipsoidAtom",
     "ResidualCertificate",
     "ResidualCompiler",

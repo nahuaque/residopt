@@ -19,6 +19,7 @@ from ._budget_batch import (
     verification_groups,
 )
 from ._highs import PersistentHighs, options as highs_options
+from ._promotion import PromotionHistory
 from .atoms import (
     AtomDescription,
     QuadraticEllipsoidAtom,
@@ -29,6 +30,7 @@ from .atoms import (
 from .certificates import CertificateLabel, ResidualCertificate, Strategy, model_name
 from .cost import (
     BudgetPromotionPolicy,
+    CostAwarePromotionPolicy,
     StrategyContext,
     StrategyDecision,
     choose_strategy,
@@ -40,6 +42,7 @@ from .diagnostics import (
     CompilationTiming,
     HighsStats,
     OracleStats,
+    PromotionDecision,
     SolveTiming,
 )
 from .lp_selector import LPSelection, LPStrategySelector
@@ -85,6 +88,7 @@ class SolveReport:
     duplicates_skipped: int = 0
     highs: HighsStats | None = None
     promotions: tuple[BudgetPromotion, ...] = ()
+    promotion_decisions: tuple[PromotionDecision, ...] = ()
 
     @property
     def promoted_atoms(self) -> tuple[str, ...]:
@@ -196,6 +200,7 @@ class CompiledModel:
     _batch_budget: bool = field(default=False, repr=False)
     _budget_groups: tuple[BudgetVerification, ...] = field(default=(), repr=False)
     _budget_promotion: BudgetPromotionPolicy | None = field(default=None, repr=False)
+    _promotion_history: PromotionHistory | None = field(default=None, repr=False)
     _violation_counts: dict[str, int] = field(default_factory=dict, repr=False)
     _promotion_batches: int = field(default=0, init=False, repr=False)
     # Only scenario cuts have entries. Promotion and recovery can append permanent
@@ -446,6 +451,11 @@ class CompiledModel:
         objective: float | None = None
         recovered_atoms: tuple[str, ...] = ()
         promotions: tuple[BudgetPromotion, ...] = ()
+        decisions: list[PromotionDecision] = []
+        history = self._promotion_history
+        previous_cuts: list[str] = []
+        separation_seconds = 0.0
+        rebuilt = False
         cuts_added = 0
         solve_started = perf_counter()
         highs = self._backend(backend, kwargs)
@@ -496,6 +506,7 @@ class CompiledModel:
                 duplicates_skipped=duplicates_skipped,
                 highs=highs.stats if highs is not None else None,
                 promotions=promotions,
+                promotion_decisions=tuple(decisions),
                 timing=SolveTiming(
                     total_seconds=perf_counter() - solve_started,
                     solver_core_seconds=solver_core_seconds,
@@ -548,11 +559,23 @@ class CompiledModel:
                     calls[member.atom_id] += 1
                     oracle_times[member.atom_id] += share
 
+        def make_cut(atom: RobustAtom, scenario: Scenario) -> tuple[Scenario, Any]:
+            if (
+                highs is not None
+                and can_batch_budget(atom)
+                and self.x.sparse_idx is None
+            ):
+                row, rhs = atom._scenario_row(scenario.point)
+                return replace(scenario, row=(row, rhs)), (row @ self.x)[0] <= rhs
+            return scenario, atom.scenario_cut(self.x, scenario.point)
+
         for round_number in range(1, max_rounds + 1):
             checks = []
             objective = None
             master_status = None
             round_oracle_start = phases["oracle_seconds"]
+            round_master_start = phases["master_solve_seconds"]
+            round_cut_start = phases["cut_build_seconds"]
             try:
                 with measure("master_solve_seconds"):
                     if highs is None:
@@ -591,6 +614,8 @@ class CompiledModel:
                 if recovered:
                     recovered_atoms += recovered
                     oracle_ids = {atom.atom_id for atom in self.oracle_atoms}
+                    previous_cuts = []
+                    rebuilt = True
                     continue
             if master_status not in {cp.OPTIMAL, cp.OPTIMAL_INACCURATE}:
                 fail(
@@ -613,9 +638,17 @@ class CompiledModel:
                     round_number,
                 )
             objective = float(value)
+            if history is not None:
+                master_seconds = phases["master_solve_seconds"] - round_master_start
+                history.observe_master(backend, master_seconds, rebuilt=rebuilt)
+                if previous_cuts:
+                    history.observe_round(
+                        previous_cuts, separation_seconds + master_seconds
+                    )
             new_cuts: list[tuple[Scenario, Any]] = []
             promote: set[str] = set()
             counted: list[str] = []
+            candidates: list[tuple[RobustAtom, Scenario]] = []
             violated = False
             batched = {}
             for group in self._budget_groups:
@@ -678,20 +711,13 @@ class CompiledModel:
                         ):
                             count = self._violation_counts[atom.atom_id] + 1
                             if count >= self._budget_promotion.after_violations:
-                                promote.add(atom.atom_id)
+                                if history is None:
+                                    promote.add(atom.atom_id)
+                                else:
+                                    candidates.append((atom, scenario))
                                 continue
                             counted.append(atom.atom_id)
-                        if (
-                            highs is not None
-                            and can_batch_budget(atom)
-                            and self.x.sparse_idx is None
-                        ):
-                            row, rhs = atom._scenario_row(result.point)
-                            scenario = replace(scenario, row=(row, rhs))
-                            cut = (row @ self.x)[0] <= rhs
-                        else:
-                            cut = atom.scenario_cut(self.x, result.point)
-                        new_cuts.append((scenario, cut))
+                        new_cuts.append(make_cut(atom, scenario))
                 except RobustSolveError:
                     raise
                 except (
@@ -735,15 +761,33 @@ class CompiledModel:
                         round_number,
                     )
                 report("verified", round_number)
+                if history is not None:
+                    history.verified_solves += 1
                 return objective
             if round_number < max_rounds:
-                if not new_cuts and not promote:
+                if not new_cuts and not promote and not candidates:
                     fail(
                         "verification_failed",
                         "all violated scenarios already have cuts in the master",
                         round_number,
                     )
                 try:
+                    if candidates:
+                        with measure("promotion_seconds"):
+                            decision = history.decide(
+                                round_number,
+                                {
+                                    a.atom_id: a.uncertainty_dimension + 1
+                                    for a, _ in candidates
+                                },
+                            )
+                            decisions.append(decision)
+                            promote.update(decision.selected_atoms)
+                        with measure("cut_build_seconds"):
+                            for atom, scenario in candidates:
+                                if atom.atom_id not in promote:
+                                    new_cuts.append(make_cut(atom, scenario))
+                                    counted.append(atom.atom_id)
                     if promote:
                         with measure("promotion_seconds"):
                             promotions += self._promote_budget(
@@ -766,6 +810,17 @@ class CompiledModel:
                         round_number,
                     )
                 cuts_added += len(new_cuts)
+                if history is not None:
+                    # Credit only cut-only rounds. Exclude rebuilds, retention
+                    # and the terminal verification required under every plan.
+                    rebuilt = bool(promote)
+                    previous_cuts = [] if rebuilt else [s.atom_id for s, _ in new_cuts]
+                    separation_seconds = (
+                        phases["oracle_seconds"]
+                        - round_oracle_start
+                        + phases["cut_build_seconds"]
+                        - round_cut_start
+                    )
                 # Count only committed cuts. A pruned cut remains evidence of
                 # a violation, while a duplicate suppressed above does not.
                 if self._violation_counts:
@@ -1031,6 +1086,11 @@ class ResidualCompiler:
             _batch_budget=self.batch_budget,
             _budget_groups=budget_groups,
             _budget_promotion=promotion,
+            _promotion_history=(
+                PromotionHistory(promotion, self.expected_resolves)
+                if counts and isinstance(promotion, CostAwarePromotionPolicy)
+                else None
+            ),
             _violation_counts=counts,
         )
 
