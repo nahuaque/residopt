@@ -62,10 +62,16 @@ STRATEGIES = ("full", "oracle", "hybrid")
 def instance_data(
     case: Case, workload_size: int
 ) -> tuple[list[tuple[str, dict]], list[np.ndarray]]:
-    rng = np.random.default_rng(case.seed)
-    target = rng.normal(size=case.p)
+    positive_integer(workload_size, "workload_size")
+    # Extending the objective sequence must leave the entire base problem fixed.
+    target_seed, atom_seed = np.random.SeedSequence(case.seed).spawn(2)
+    target_rng = np.random.default_rng(target_seed)
+    rng = np.random.default_rng(atom_seed)
+    target = target_rng.normal(size=case.p)
     target *= 3 / np.linalg.norm(target)
-    targets = [target + 0.05 * rng.normal(size=case.p) for _ in range(workload_size)]
+    targets = [
+        target + 0.05 * target_rng.normal(size=case.p) for _ in range(workload_size)
+    ]
     if case.recovery:
         return [
             (
@@ -386,7 +392,8 @@ def run_suite(
                 )
     add_agreement_checks(rows)
     return dict(
-        schema_version=1,
+        schema_version=2,
+        generator="independent-target-and-atom-streams",
         metadata=provenance(),
         solver=solver,
         rows=rows,

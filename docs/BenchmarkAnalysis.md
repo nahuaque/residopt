@@ -1,8 +1,15 @@
-# Benchmark Analysis
+# Historical benchmark analysis
 
 Generated: July 4, 2026
 
-This document summarizes the current benchmark evidence for the residual
+The [December validation study](benchmark_validation/README.md) supersedes
+the timing methodology and decision-rule evaluation below for new runs.
+The July scripts summed selected phases, omitted some cutting-plane setup,
+and shared atoms with the nominal screen. Their suite split allowed the same
+base data in training and testing under different names. The following tables
+preserve the original paper measurements.
+
+This document summarizes the July benchmark evidence for the residual
 compiler prototype. The central thesis is now sharper than a raw speedup claim:
 the compile-vs-oracle decision is instance-dependent along measurable axes:
 block size, active fraction, oracle type, amortization, and tolerance. Existing
@@ -41,10 +48,9 @@ and reused oracle preparation; it does not replace the frozen paper evidence.
   compilation wins the 50% active SOCP workload and the quadratic `d = 8`
   workload. On low-activity `m200_d50`, carrying all warm cuts explodes, while
   dropping inactive cuts beats both full compilation and scratch cutting.
-- The decision-rule validator has been de-leaked. It now uses only deployable
-  features and leave-one-suite-out validation. The honest held-out accuracies
-  are 43/49 for core-time winners and 40/49 for wall-time winners when the wall
-  model includes deployable modeling-overhead and cut-policy features.
+- The original leave-one-suite-out evaluation used pre-solve features and
+  predicted 43/49 core-time winners and 40/49 wall-time winners. These figures
+  measure transfer across suites that share some numerical problems.
 
 ## Metrics
 
@@ -350,11 +356,9 @@ final robust feasibility are excluded by default.
 | core uplift | 43/49 (88%) | `quadratic_scale` 1/2, `quadratic_amortization` 2/3 | `q_m20_d12`, `q_grid_m20_d8`, `q_amort_m12_d8` |
 | wall uplift | 40/49 (82%) | `quadratic_activity_controlled` 1/4, `ellipsoid_amortization` 4/6 | `active_090`, `q_active_050`, `amort_m200_d50` |
 
-This is not yet a publication-grade predictor, but it changes the cost model
-from prose into an executable artifact without feature leakage. The misses are
-also informative: the wall model improved once modeling-overhead and cut-policy
-features were added, but it still struggles on the repaired quadratic activity
-rows and the conservative `m200_d50` screen.
+The wall model improved on this split with modeling-overhead and cut-policy
+features. It still struggled on the quadratic activity rows and the conservative
+`m200_d50` screen. Three base problems also appeared in other suites.
 
 ## Cost-Model Implications
 
@@ -417,7 +421,8 @@ certificate policy and cone-size cap. See the README for recovery controls and
 the separate `solve_report` contract.
 
 The frozen tables above describe the original implementation. Current benchmark
-runs time `solve_master()` and perform final verification separately. The
+runs include `solve_master()` and independent final verification within one
+elapsed interval. The
 quadratic benchmark now shares the library's general ellipsoid oracle and
 primal-dual stopping check, so new timings and iteration counts may differ.
 Fresh summaries include `compiled_final_feasible_rate`; the validator requires

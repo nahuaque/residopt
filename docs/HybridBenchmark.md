@@ -3,7 +3,8 @@
 This benchmark exercises `CompiledModel.solve()` with robust verification
 enabled. The September 10, 2026 comparison measures the original caching
 change. A December 13 follow-up measures the revised numerical checks.
-The older standalone benchmarks and frozen paper artifacts remain separate.
+The [standalone validation study](benchmark_validation/README.md) and
+frozen paper artifacts remain separate.
 
 ## Running the benchmark
 
@@ -35,6 +36,13 @@ inside it. Generation never queries the oracles, so caches start cold. The
 model, cuts, and prepared oracle data are reused within a trial's parameter
 workload. Screening runs once. Repeats start fresh, and execution order rotates
 across strategies. Timing trials run sequentially.
+
+Schema version 2 uses separate random streams for targets and atom data.
+Increasing `--workload-size` preserves every atom and all earlier targets.
+The JSON records the generator as `independent-target-and-atom-streams`.
+The historical comparisons below used version 1 with a fixed workload of
+three. Its single random stream generated different atom data when the
+workload length changed. Rerun both sides under version 2 for new comparisons.
 
 JSON contains raw solve reports, objective/solution gaps against the verified
 full-compilation reference, phase timings, oracle counters, package versions,

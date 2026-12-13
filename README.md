@@ -81,7 +81,7 @@ variable and its declared domain so a feasibility solve obtains a fresh value.
 
 `solve_master()` explicitly solves only the current master and clears the
 verification report. The standalone ellipsoid/quadratic benchmarks use this
-method and check feasibility separately; the public solver benchmark below
+method and time a separate feasibility check within each arm. The public benchmark
 measures `solve()` with verification included.
 `exact_certificates` describes an entirely compiled exact formulation
 of the original model; it is false for a model with deferred atoms and is separate
@@ -199,13 +199,13 @@ Run the ellipsoid support benchmark:
 uv run python benchmarks/ellipsoid_support.py
 ```
 
-The benchmark reports median timing over repeated runs, build/solve/oracle
-timing splits, objective and solution gaps, final robust feasibility, and active
-robust constraint counts. `comp_solve` and `cut_solve` are CVXPY wall-clock
-solve calls; `comp_core` and `cut_core` are solver-reported core solve time.
-`comp_model` and `cut_model` expose CVXPY canonicalization/setup overhead, and
-`core_up` compares solver-core time plus oracle time rather than wall-clock
-modeling overhead.
+Both standalone scripts start each strategy with fresh atoms, separate from
+the nominal screen. Wall time includes model construction, cut installation,
+solver calls and final verification. `comp_solve` and `cut_solve` time CVXPY
+solve calls. `comp_core` and `cut_core` are solver-reported times. `core_up`
+compares solver time plus oracle time on each side. The amortization CSVs
+separate the first cold solve from later warm solves. See the
+[timing protocol and validation results](docs/benchmark_validation/README.md).
 
 To generate the controlled uplift-vs-active-fraction sweep:
 
@@ -283,10 +283,19 @@ uv run python benchmarks/decision_rule.py tmp/benchmarks/ellipsoid_smoke.csv tmp
 uv run python benchmarks/decision_rule.py tmp/benchmarks/ellipsoid_smoke.csv tmp/benchmarks/ellipsoid_scale_m200.csv tmp/benchmarks/ellipsoid_activity.csv tmp/benchmarks/ellipsoid_amortization.csv tmp/benchmarks/quadratic_smoke.csv tmp/benchmarks/quadratic_scale.csv tmp/benchmarks/quadratic_activity_controlled.csv tmp/benchmarks/quadratic_grid.csv tmp/benchmarks/quadratic_amortization.csv --target wall --feature-set wall --out tmp/benchmarks/decision_rule_wall_features_loso.csv
 ```
 
-By default the validator uses deployable pre-baseline features and
-leave-one-suite-out validation. Use `--feature-set wall` for deployable
-modeling-overhead and cut-policy features; pass `--feature-set leaky` only for
-diagnostics.
+The default `leave-one-suite-out` split measures transfer across files.
+To test unseen numerical problems, use `leave-one-problem-out`. It keeps
+all workload, policy and tolerance variants of a base problem in one fold.
+The validator reports winner accuracy and excess time over the fastest
+verified arm in each comparison. Run it on the saved December summaries with
+
+```bash
+uv run python benchmarks/decision_rule.py docs/benchmark_validation/*.csv --protocol leave-one-problem-out --target wall --feature-set wall
+```
+
+The default features are available before running a baseline. Use
+`--feature-set wall` for modeling-overhead and cut-policy features.
+Reserve `--feature-set leaky` for post-solve diagnostics.
 
 Validation requires explicit final-feasibility rates for both strategies and
 a measured nominal screening fraction. Legacy summaries without those fields
@@ -295,8 +304,9 @@ the frozen paper artifacts retain their original schema and results. Installed
 package users can install `residopt[benchmarks]` to obtain scikit-learn for the
 decision-rule validator; it is included in the repository's dev group.
 
-See `docs/BenchmarkAnalysis.md` for the current benchmark interpretation and
-reproduction commands. The frozen CSV snapshot behind the paper's benchmark
+See [the December validation study](docs/benchmark_validation/README.md)
+for current results and [the historical analysis](docs/BenchmarkAnalysis.md)
+for the July measurements. The frozen CSV snapshot behind the paper's benchmark
 table is in `docs/benchmark_artifacts/`. See `docs/PriorArtSweep.md` for the
 working map of nearby robust-optimization modeling, compiler, and oracle-method
 prior art.

@@ -60,11 +60,13 @@ Quadratic ellipsoid benchmark seeds:
 Amortization workloads use deterministic perturbation RNGs derived from the
 case seed inside the benchmark scripts.
 
-## Reproduction Commands
+## Historical commands
 
-Fresh runs should write to `tmp/benchmarks/` first. To update the frozen
-snapshot, rerun the commands below and then copy the resulting CSVs into this
-directory.
+These commands record the July protocol. The scripts at that time omitted
+some cut construction from wall timing and reused the screened atoms.
+Validation held out files, some of which shared base problems. Keep this
+snapshot frozen. For the revised protocol and rerun commands, see the
+[December validation study](../benchmark_validation/README.md).
 
 ```bash
 uv run python benchmarks/ellipsoid_support.py --repeat 5 --csv tmp/benchmarks/ellipsoid_smoke.csv

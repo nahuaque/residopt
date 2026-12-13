@@ -16,6 +16,19 @@ from benchmarks.hybrid_solver import (
 )
 
 
+@pytest.mark.parametrize("case", [case for suite in CASES.values() for case in suite])
+def test_extending_workload_preserves_atoms_and_target_prefix(case):
+    long_specs, long_targets = instance_data(case, 5)
+    for size in (1, 3):
+        specs, targets = instance_data(case, size)
+        np.testing.assert_array_equal(targets, long_targets[:size])
+        for (family, data), (other, expected) in zip(specs, long_specs, strict=True):
+            assert family == other
+            assert data.keys() == expected.keys()
+            for name in data:
+                np.testing.assert_array_equal(data[name], expected[name])
+
+
 def test_deterministic_workload_has_fresh_unprepared_atoms():
     case = Case("tiny", "mixed", 2, 3, 3, 987)
     specifications, targets = instance_data(case, 2)

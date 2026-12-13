@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import math
+import re
 import warnings
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -23,6 +24,9 @@ class DecisionRow:
     fold: str
     source: str
     case: str
+    base_problem_id: str
+    workload_size: int
+    timing_protocol: str
     family: str
     baseline: str
     cut_policy: str
@@ -33,6 +37,11 @@ class DecisionRow:
     actual_log_uplift: float
     predicted_log_uplift: float
     correct: bool
+    verified: bool
+    fastest_seconds: float | None
+    selected_seconds: float | None
+    excess_seconds: float | None
+    excess_fraction: float | None
 
 
 def parse_float(row: dict[str, str], name: str, default: float = 0.0) -> float:
@@ -43,6 +52,8 @@ def parse_float(row: dict[str, str], name: str, default: float = 0.0) -> float:
 
 
 def row_family(row: dict[str, str]) -> str:
+    if row.get("family"):
+        return row["family"]
     if "oracle_iterations" in row or "target_tight_fraction" in row:
         return "quadratic"
     return "socp"
@@ -168,6 +179,25 @@ def suite_name(source: Path) -> str:
     return source.stem
 
 
+def comparison_times(row: dict[str, str], target: str) -> tuple[float, float]:
+    """Return compiled and cut times in the units of the prediction target."""
+    if target == "wall":
+        compiled, baseline = "compiled_total_seconds", "baseline_total_seconds"
+    elif target == "core":
+        compiled, baseline = (
+            "compiled_core_oracle_seconds",
+            "baseline_core_oracle_seconds",
+        )
+        if not row.get("timing_protocol") and compiled not in row:
+            compiled = "compiled_solver_seconds"
+    else:
+        raise ValueError(f"unknown timing target: {target}")
+    times = (parse_float(row, compiled, math.nan), parse_float(row, baseline, math.nan))
+    if not all(math.isfinite(t) and t > 0 for t in times):
+        raise ValueError(f"expected finite positive {compiled} and {baseline}")
+    return times
+
+
 def predict_rows(
     *,
     train: Sequence[tuple[Path, dict[str, str]]],
@@ -202,14 +232,27 @@ def predict_rows(
             actual = target_log_uplift(row, target)
             x_row = feature_vector(row, feature_set=feature_set).reshape(1, -1)
             predicted = float(model.predict(x_row)[0])
-            actual_winner = "compile" if actual > 0.0 else "oracle"
+            actual_winner = (
+                "compile" if actual > 0.0 else "oracle" if actual < 0.0 else "tie"
+            )
             predicted_winner = "compile" if predicted > 0.0 else "oracle"
+            verified = is_verified(row)
+            fastest = selected = excess = fraction = None
+            if verified:
+                compiled, baseline = comparison_times(row, target)
+                fastest = min(compiled, baseline)
+                selected = compiled if predicted_winner == "compile" else baseline
+                excess = selected - fastest
+                fraction = excess / fastest
             output.append(
                 DecisionRow(
                     protocol=protocol,
                     fold=fold,
                     source=source.name,
                     case=row.get("case", ""),
+                    base_problem_id=row.get("base_problem_id", ""),
+                    workload_size=int(expected_resolves(row)),
+                    timing_protocol=row.get("timing_protocol", "legacy"),
                     family=row_family(row),
                     baseline=row.get("baseline", ""),
                     cut_policy=row.get("cut_policy", ""),
@@ -219,7 +262,12 @@ def predict_rows(
                     predicted_winner=predicted_winner,
                     actual_log_uplift=actual,
                     predicted_log_uplift=predicted,
-                    correct=actual_winner == predicted_winner,
+                    correct=actual_winner in {predicted_winner, "tie"},
+                    verified=verified,
+                    fastest_seconds=fastest,
+                    selected_seconds=selected,
+                    excess_seconds=excess,
+                    excess_fraction=fraction,
                 )
             )
     return output
@@ -234,12 +282,29 @@ def alternating_split(
     )
 
 
-def leave_one_suite_out_splits(
+def grouped_splits(
     ordered: Sequence[tuple[Path, dict[str, str]]],
+    protocol: str,
 ) -> list[
     tuple[str, list[tuple[Path, dict[str, str]]], list[tuple[Path, dict[str, str]]]]
 ]:
-    groups = np.array([suite_name(source) for source, _ in ordered])
+    if protocol == "leave-one-suite-out":
+        groups = np.array([suite_name(source) for source, _ in ordered])
+    elif protocol == "leave-one-problem-out":
+        identities = [row.get("base_problem_id", "") for _, row in ordered]
+        if any(
+            not re.fullmatch(r"[0-9a-f]{64}", identity or "") for identity in identities
+        ):
+            raise ValueError(
+                "regenerate benchmark summaries with a SHA-256 base_problem_id for every row"
+            )
+        if not all(is_verified(row) for _, row in ordered):
+            raise ValueError("problem holdout requires verified comparisons")
+        groups = np.array(identities)
+    else:
+        raise ValueError(f"unknown validation protocol: {protocol}")
+    if len(set(groups)) < 2:
+        raise ValueError(f"{protocol} requires at least two distinct groups")
     logo = LeaveOneGroupOut()
     splits = []
     for train_indices, test_indices in logo.split(
@@ -261,6 +326,10 @@ def target_log_uplift(row: dict[str, str], target: str) -> float:
     value = parse_float(row, field, float("nan"))
     if not math.isfinite(value) or value <= 0:
         raise ValueError(f"{field} must be a finite positive measured ratio")
+    if row.get("timing_protocol"):
+        compiled, baseline = comparison_times(row, target)
+        if not math.isclose(value, baseline / compiled, rel_tol=1e-9):
+            raise ValueError(f"{field} disagrees with measured arm timings")
     return math.log(value)
 
 
@@ -308,11 +377,37 @@ def load_rows(
 def amortization_decision_rows(
     rows: Sequence[dict[str, str]],
 ) -> list[dict[str, str]]:
+    def core_seconds(row):
+        # A missing solver statistic cannot be inferred from oracle wall time.
+        solver = parse_float(row, "solver_seconds", math.nan)
+        oracle = (
+            parse_float(row, "oracle_seconds", math.nan)
+            if "oracle_seconds" in row or row.get("timing_protocol")
+            else 0.0
+        )
+        if not (
+            math.isfinite(solver)
+            and solver > 0
+            and math.isfinite(oracle)
+            and oracle >= 0
+        ):
+            return math.nan
+        return solver + oracle
+
     by_case: dict[tuple[str, ...], list[dict[str, str]]] = {}
     for row in rows:
         key = tuple(
             row.get(field, "")
-            for field in ("case", "workload_size", "n", "p", "m", "d")
+            for field in (
+                "base_problem_id",
+                "timing_protocol",
+                "case",
+                "workload_size",
+                "n",
+                "p",
+                "m",
+                "d",
+            )
         )
         by_case.setdefault(key, []).append(row)
 
@@ -321,28 +416,33 @@ def amortization_decision_rows(
         compiled_rows = [
             row for row in case_rows if row.get("strategy") == "compiled_cached"
         ]
-        if not compiled_rows:
-            continue
         if len(compiled_rows) != 1:
             raise ValueError(
                 "amortization comparisons require one compiled reference per case and workload"
             )
         compiled = compiled_rows[0]
         compiled_total = parse_float(compiled, "total_seconds", 0.0)
-        compiled_core = parse_float(compiled, "solver_seconds", 0.0)
+        compiled_core = core_seconds(compiled)
         for row in case_rows:
             strategy = row.get("strategy", "")
             if not strategy.startswith("cut_"):
                 continue
             oracle_total = parse_float(row, "total_seconds", 0.0)
-            oracle_core = parse_float(row, "solver_seconds", 0.0) + parse_float(
-                row, "oracle_seconds", 0.0
-            )
+            oracle_core = core_seconds(row)
             decision = dict(row)
             decision["baseline"] = strategy
             decision["cut_policy"] = strategy.removeprefix("cut_")
+            decision["compiled_total_seconds"] = str(compiled_total)
+            decision["baseline_total_seconds"] = str(oracle_total)
+            decision["compiled_core_oracle_seconds"] = str(compiled_core)
+            decision["baseline_core_oracle_seconds"] = str(oracle_core)
             decision["uplift"] = str(safe_ratio(oracle_total, compiled_total))
-            decision["core_uplift"] = str(safe_ratio(oracle_core, compiled_core))
+            # Wall comparisons are still usable when core timing is unavailable.
+            decision["core_uplift"] = (
+                str(safe_ratio(oracle_core, compiled_core))
+                if math.isfinite(oracle_core) and math.isfinite(compiled_core)
+                else ""
+            )
             decision["baseline_final_feasible_rate"] = row.get("feasible_rate", "")
             decision["compiled_final_feasible_rate"] = compiled.get("feasible_rate", "")
             # Amortization rates come from an explicit check after every solve.
@@ -383,13 +483,10 @@ def validate(
     protocol: str,
 ) -> list[DecisionRow]:
     ordered = sorted(rows, key=lambda item: row_key(item[1], item[0]))
-    if len(ordered) < 2 or (
-        protocol == "leave-one-suite-out"
-        and len({suite_name(source) for source, _ in ordered}) < 2
-    ):
-        raise ValueError(
-            "validation requires verified rows from at least two suites (or two rows for alternate splitting)"
-        )
+    if len(ordered) < 2:
+        raise ValueError("validation requires at least two rows")
+    if len({row.get("timing_protocol", "legacy") for _, row in ordered}) > 1:
+        raise ValueError("cannot mix different timing protocols in one validation run")
     if protocol == "alternate":
         train, test = alternating_split(ordered)
         return predict_rows(
@@ -404,7 +501,7 @@ def validate(
         )
 
     output: list[DecisionRow] = []
-    for fold, train, test in leave_one_suite_out_splits(ordered):
+    for fold, train, test in grouped_splits(ordered, protocol):
         output.extend(
             predict_rows(
                 train=train,
@@ -436,8 +533,18 @@ def print_summary(rows: Sequence[DecisionRow]) -> None:
         split_rows = [row for row in rows if row.split == split]
         accuracy = sum(row.correct for row in split_rows) / len(split_rows)
         print(
-            f"{split}: {sum(row.correct for row in split_rows)}/{len(split_rows)} ({accuracy:.0%})"
+            f"{split} accuracy {sum(row.correct for row in split_rows)}/{len(split_rows)} ({accuracy:.1%})"
         )
+        verified = [row for row in split_rows if row.verified]
+        if verified:
+            fastest = math.fsum(r.fastest_seconds for r in verified)
+            excess = math.fsum(r.excess_seconds for r in verified)
+            print(
+                f"  {len(verified)} verified pairs, fastest {fastest:.6f}s, "
+                f"excess {excess:.6f}s ({excess / fastest:.2%})"
+            )
+        if rows[0].protocol == "leave-one-problem-out":
+            print(f"  {len({r.fold for r in split_rows})} held-out base problems")
     if any(row.protocol == "leave-one-suite-out" for row in rows):
         print("heldout by suite:")
         for fold in sorted({row.fold for row in rows}):
@@ -451,9 +558,10 @@ def print_summary(rows: Sequence[DecisionRow]) -> None:
     print("heldout misses:")
     for row in rows:
         if row.split == "heldout" and not row.correct:
+            cost = f"excess={row.excess_seconds:.6f}s" if row.verified else "unverified"
             print(
-                f"  {row.source}:{row.case} {row.family} "
-                f"actual={row.actual_winner} predicted={row.predicted_winner}"
+                f"  {row.source}:{row.case} {row.baseline} {row.cut_policy} "
+                f"actual={row.actual_winner} predicted={row.predicted_winner} {cost}"
             )
 
 
@@ -472,7 +580,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--protocol",
-        choices=("leave-one-suite-out", "alternate"),
+        choices=("leave-one-suite-out", "leave-one-problem-out", "alternate"),
         default="leave-one-suite-out",
     )
     parser.add_argument("--include-infeasible", action="store_true")
