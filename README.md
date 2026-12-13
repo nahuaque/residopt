@@ -101,6 +101,8 @@ Supported constraints and strategies
   LP compilation and verification in the development version.
 - Opt-in [adaptive promotion](#adaptive-promotion) of repeatedly violated
   budget rows to exact LP constraints in the development version.
+- A [strategy selector for robust LPs](#strategy-selector-for-robust-lps)
+  that chooses which budget rows to compile, screen or enforce with cuts.
 - Single quadratic payloads over ellipsoids as exact spectral SOCP or S-lemma
   SDP certificates.
 - Certificate labels and propagation: exact, upper envelope, relaxation, oracle.
@@ -260,6 +262,8 @@ reports whether screening and spectral batching are enabled and the ordered
 dimensions of eligible spectral atoms.
 The callback returns a `StrategyDecision`. Certificate acceptance and the
 configured cone-size cap still apply. The default remains the score heuristic.
+The [LP selector](#strategy-selector-for-robust-lps) uses the same argument
+to plan across rows before the compiler emits any robust constraints.
 
 ### Budgeted linear programs
 
@@ -420,6 +424,86 @@ after a margin change. In the [product-mix comparison](https://github.com/nahuaq
 one promotion round beat cuts alone in 37 of 40 trials. Nominal screening
 was faster in 38 of 40 comparisons with promotion. Try screening first
 when the nominal solution predicts which limits will bind.
+
+### Strategy selector for robust LPs
+
+Use the development version's `LPStrategySelector` when you have a
+continuous budget LP and are unsure how many rows to compile. It uses
+the number of auxiliary variables the exact LP would add, nominal
+activity and the expected number of solves. The two size limits are
+configurable heuristics derived from synthetic product mixes.
+
+```python
+import cvxpy as cp
+from residopt import BudgetedLinearAtom, LPStrategySelector, ResidualCompiler
+
+x = cp.Variable(3, nonneg=True)
+prices = [[1, 2, -1], [1, -1, 2], [1, 1, 1]]
+margin = cp.Parameter(3, value=prices[0])
+rows = [
+    BudgetedLinearAtom("packing", [1, 0, 0], [1, 0, 0], 1, 4),
+    BudgetedLinearAtom("machine", [0, 1, 1], [0, 1, 1], 1, 4),
+]
+compiler = ResidualCompiler(
+    strategy_selector=LPStrategySelector(),
+    expected_resolves=len(prices),
+)
+model = compiler.compile_problem(
+    x=x, objective=margin @ x, minimize=False, atoms=rows,
+    base_constraints=[x[0] <= 4, x[1] + x[2] <= 4],
+    solver="HIGHS", robust_tolerance=1e-6,
+)
+print(model.lp_selection)
+for price in prices:
+    margin.value = price
+    print(model.solve(backend="persistent_highs", robust_tolerance=1e-6))
+```
+
+The selector counts one threshold and one slack per uncertain coordinate
+for each eligible row. The example needs just five auxiliaries, so the
+default selector compiles both rows. Run `uv run python examples/lp_selector.py`
+to see the same LP with smaller limits. Packing compiles immediately,
+and the machine row moves from cuts to an exact LP after a margin change.
+
+| Initial plan | How the selector chooses it |
+| --- | --- |
+| `full` | At most `full_limit=192` auxiliaries. Compile eligible rows without a nominal solve. |
+| `screened` | For larger LPs, solve the nominal problem once. If the active rows need at most `active_limit=1024` auxiliaries, compile those rows. |
+| `cuts` | Above the active limit for one solve, compile the narrowest active groups that fit and defer the rest. |
+| `adaptive` | Above the active limit for repeated solves, start with the same split and enable [promotion](#adaptive-promotion). |
+| `default` | Outside the supported scope, use the ordinary compiler rules. |
+
+Groups contain all active eligible rows of the same width. Selection
+stops before the first group that would exceed the limit. Inactive rows
+remain deferred. Both limits are positive integers and govern the initial
+plan only. Certificate restrictions and `max_cone_score` still apply.
+An explicit `budget_promotion` policy governs deferred eligible rows,
+including on a single solve. Otherwise only `adaptive` enables promotion,
+with one promotion round on the second violation.
+
+Use `solver="HIGHS"`, budget batching, a continuous LP with a decision vector
+without a sparsity attribute, and only built-in `BudgetedLinearAtom` or
+`BudgetSupportAtom` rows. The selector counts only eligible uncertain rows.
+Set parameter values before planning and give the nominal problem bounds.
+If parameters are unset, automatic planning skips the screen and compiles
+eligible rows. An unbounded screen or a nominal problem that omits `x` also
+leads to full compilation. `compile_screened_problem()` always requests
+a screen, even for small LPs. Pass `solve_kwargs` and `active_tolerance`
+to either compilation method to configure that screen. Choose the backend
+and solver settings separately on each `solve()`.
+
+`model.lp_selection` records the initial plan, reason, row counts and
+auxiliary counts. Without the selector it is `None`. See `model.decisions`
+for current per-row strategies and `model.solve_report` for verification.
+Every solve checks every original row. The selector makes no wall-time
+prediction.
+
+In the [80-workload comparison](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/budget/README.md#lp-strategy-selection),
+the selector took 1.08× the fastest of four fixed plans on a geometric-mean
+basis. The largest gains over screening came on wide, crowded repeated LPs.
+Screening alone beat the selector on all ten single-solve cases. When you
+already know that many wide rows will bind repeatedly, starting directly
+with adaptive promotion can save the nominal solve.
 
 ### Quadratic ellipsoid formulations
 

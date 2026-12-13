@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add opt-in `LPStrategySelector` for batched budget LPs with HiGHS.
+  Choose full compilation, nominal screening, retained cuts or adaptive
+  promotion. Inspect the initial choice in `model.lp_selection`.
+  With the selector, `compile_problem()` can run a nominal solve and accepts
+  `active_tolerance` and `solve_kwargs` for it. See the [example](examples/lp_selector.py)
+  and [benchmark](docs/benchmark_validation/budget/README.md#lp-strategy-selection).
 - Add opt-in `BudgetPromotionPolicy` for repeated violations of built-in
   budget rows. The default policy promotes on the second violation and
   limits promotion to one round per model. Track permanent LP rewrites,

@@ -19,7 +19,9 @@
    that binds after a margin change and persistent HiGHS reuse across
    three verified solves. The adaptive budget example checks that a second
    violation replaces a scenario cut with a permanent LP and that the next
-   solve reuses it. The repeated spectral example checks
+   solve reuses it. The LP selector example checks that two active budget
+   rows with different widths take different initial strategies, then
+   verifies promotion on a margin change. The repeated spectral example checks
    batched compilation, retained cuts, objective agreement and local timing
    estimates. Which plan the example selects can vary by machine.
 3. Check that the version is unused on [TestPyPI](https://test.pypi.org/project/residopt/)

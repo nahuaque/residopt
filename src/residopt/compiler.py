@@ -42,6 +42,7 @@ from .diagnostics import (
     OracleStats,
     SolveTiming,
 )
+from .lp_selector import LPSelection, LPStrategySelector
 from .oracles import OracleResult, checked_result
 from .validation import nonnegative_scalar, positive_integer, positive_scalar
 
@@ -202,6 +203,7 @@ class CompiledModel:
     _cuts: dict[int, Scenario] = field(default_factory=dict, init=False, repr=False)
     _highs: PersistentHighs | None = field(default=None, init=False, repr=False)
     solve_report: SolveReport | None = field(default=None, init=False)
+    lp_selection: LPSelection | None = None
     compilation_timing: CompilationTiming = field(
         default_factory=CompilationTiming, init=False
     )
@@ -788,7 +790,7 @@ class ResidualCompiler:
         acceptable_labels: Iterable[CertificateLabel | str] | None = None,
         acceptable_models: Iterable[str] = ("original",),
         max_cone_score: float | None = None,
-        strategy_selector: StrategySelector | None = None,
+        strategy_selector: StrategySelector | LPStrategySelector | None = None,
         expected_resolves: int = 1,
         batch_spectral: bool = True,
         batch_budget: bool = True,
@@ -844,7 +846,11 @@ class ResidualCompiler:
     def _choose(
         self, description: AtomDescription, context: StrategyContext
     ) -> StrategyDecision:
-        if self.strategy_selector is not None and self._exclusion(description) is None:
+        if (
+            self.strategy_selector is not None
+            and not isinstance(self.strategy_selector, LPStrategySelector)
+            and self._exclusion(description) is None
+        ):
             decision = self.strategy_selector(description, context)
             if not isinstance(decision, StrategyDecision) or not isinstance(
                 decision.strategy, Strategy
@@ -941,6 +947,7 @@ class ResidualCompiler:
         budget_groups: tuple[BudgetVerification, ...],
         screened_atoms: list[ScreenedAtom] | None = None,
         screening_status: str | None = None,
+        lp_selection: LPSelection | None = None,
     ) -> CompiledModel:
         constraints = list(base_constraints)
         variables = {x.name(): x}
@@ -949,11 +956,14 @@ class ResidualCompiler:
         exact_plans = []
         counts = {}
         plans = []
+        promotion = self.budget_promotion
+        if lp_selection is not None and lp_selection.plan == "adaptive":
+            promotion = promotion or BudgetPromotionPolicy()
         for i, (atom, description, decision) in enumerate(
             zip(atoms, descriptions, decisions, strict=True)
         ):
             adaptive = (
-                self.budget_promotion is not None
+                promotion is not None
                 and can_promote_budget(atom)
                 and description.certificate.output == "LP"
                 and self._exclusion(description, recovery=True) is None
@@ -962,7 +972,10 @@ class ResidualCompiler:
             if (
                 adaptive
                 and screening_status is None
-                and self.strategy_selector is None
+                and (
+                    self.strategy_selector is None
+                    or (lp_selection is not None and lp_selection.plan == "default")
+                )
                 and decision.strategy is Strategy.COMPILE
             ):
                 decision = replace(
@@ -1010,13 +1023,14 @@ class ResidualCompiler:
             tuple(atoms),
             x,
             screening_status=screening_status,
+            lp_selection=lp_selection,
             _exact_plans=tuple(exact_plans),
             _batch=self.batch_spectral,
             spectral_batches=(group,) if group else (),
             budget_batches=(budget_group,) if budget_group else (),
             _batch_budget=self.batch_budget,
             _budget_groups=budget_groups,
-            _budget_promotion=self.budget_promotion,
+            _budget_promotion=promotion,
             _violation_counts=counts,
         )
 
@@ -1028,31 +1042,28 @@ class ResidualCompiler:
         atoms: Iterable[RobustAtom],
         base_constraints: Iterable[Any] = (),
         minimize: bool = True,
-        solver: str | None = None,
+        active_tolerance: float = 1e-4,
         robust_tolerance: float = 1e-5,
+        solver: str | None = None,
+        solve_kwargs: dict[str, Any] | None = None,
     ) -> CompiledModel:
-        """Plan without screening. Solver and tolerance are planning hints only."""
-        started = perf_counter()
-        robust_tolerance = positive_scalar(robust_tolerance, "robust_tolerance")
-        atom_list, descriptions = self._prepare(x, atoms)
-        context = self._context(
-            atom_list, descriptions, solver, robust_tolerance, x.size
-        )
-        decisions = [self._choose(description, context) for description in descriptions]
-        model = self._assemble(
+        """Plan without a nominal solve unless LPStrategySelector requests one.
+
+        Solver options and active_tolerance apply only to a nominal screen.
+        Pass the desired backend, solver options and tolerance again at solve time.
+        """
+        return self._compile(
             objective=objective,
             x=x,
-            atoms=atom_list,
-            descriptions=descriptions,
-            base_constraints=list(base_constraints),
+            atoms=atoms,
+            base_constraints=base_constraints,
             minimize=minimize,
-            decisions=decisions,
-            budget_groups=verification_groups(atom_list) if self.batch_budget else (),
+            screened=False,
+            active_tolerance=active_tolerance,
+            robust_tolerance=robust_tolerance,
+            solver=solver,
+            solve_kwargs=solve_kwargs,
         )
-        model.compilation_timing = CompilationTiming(
-            total_seconds=perf_counter() - started
-        )
-        return model
 
     def compile_screened_problem(
         self,
@@ -1068,17 +1079,29 @@ class ResidualCompiler:
         solve_kwargs: dict[str, Any] | None = None,
     ) -> CompiledModel:
         """Plan without activity if the nominal problem is unbounded or omits x."""
-        started = perf_counter()
-        active_tolerance = nonnegative_scalar(active_tolerance, "active_tolerance")
-        robust_tolerance = positive_scalar(robust_tolerance, "robust_tolerance")
-        atom_list, descriptions = self._prepare(x, atoms)
-        budget_groups = verification_groups(atom_list) if self.batch_budget else ()
-        context = self._context(
-            atom_list, descriptions, solver, robust_tolerance, x.size, screened=True
+        return self._compile(
+            objective=objective,
+            x=x,
+            atoms=atoms,
+            base_constraints=base_constraints,
+            minimize=minimize,
+            screened=True,
+            active_tolerance=active_tolerance,
+            robust_tolerance=robust_tolerance,
+            solver=solver,
+            solve_kwargs=solve_kwargs,
         )
-        base = list(base_constraints)
-        sense = cp.Minimize(objective) if minimize else cp.Maximize(objective)
-        nominal = cp.Problem(sense, base)
+
+    @staticmethod
+    def _screen(
+        nominal: cp.Problem,
+        x: cp.Variable,
+        atom_list: list[RobustAtom],
+        budget_groups: tuple[BudgetVerification, ...],
+        solver: str | None,
+        solve_kwargs: dict[str, Any] | None,
+        robust_tolerance: float,
+    ) -> tuple[list[float] | None, float, float]:
         nominal_started = perf_counter()
         nominal.solve(solver=solver, **(solve_kwargs or {}))
         nominal_seconds = perf_counter() - nominal_started
@@ -1086,30 +1109,7 @@ class ResidualCompiler:
             nominal.status in {cp.OPTIMAL, cp.OPTIMAL_INACCURATE}
             and not any(variable is x for variable in nominal.variables())
         ):
-            decisions = []
-            for description in descriptions:
-                decision = self._choose(description, context)
-                decisions.append(
-                    replace(
-                        decision,
-                        reason=f"nominal screen {nominal.status}; no activity estimate; {decision.reason}",
-                    )
-                )
-            model = self._assemble(
-                objective=objective,
-                x=x,
-                atoms=atom_list,
-                descriptions=descriptions,
-                base_constraints=base,
-                minimize=minimize,
-                decisions=decisions,
-                budget_groups=budget_groups,
-                screening_status=nominal.status,
-            )
-            model.compilation_timing = CompilationTiming(
-                perf_counter() - started, nominal_seconds
-            )
-            return model
+            return None, nominal_seconds, 0.0
         if (
             nominal.status not in {cp.OPTIMAL, cp.OPTIMAL_INACCURATE}
             or x.value is None
@@ -1132,37 +1132,118 @@ class ResidualCompiler:
             for atom in atom_list
         ]
         screening_seconds = perf_counter() - screening_started
-        active = [residual >= -active_tolerance for residual in residuals]
-        context = replace(
-            context,
-            screened_active_fraction=sum(active) / len(active) if active else 0.0,
+        return residuals, nominal_seconds, screening_seconds
+
+    def _compile(
+        self,
+        *,
+        objective: cp.Expression,
+        x: cp.Variable,
+        atoms: Iterable[RobustAtom],
+        base_constraints: Iterable[Any],
+        minimize: bool,
+        screened: bool,
+        active_tolerance: float,
+        robust_tolerance: float,
+        solver: str | None,
+        solve_kwargs: dict[str, Any] | None,
+    ) -> CompiledModel:
+        started = perf_counter()
+        active_tolerance = nonnegative_scalar(active_tolerance, "active_tolerance")
+        robust_tolerance = positive_scalar(robust_tolerance, "robust_tolerance")
+        atom_list, descriptions = self._prepare(x, atoms)
+        budget_groups = verification_groups(atom_list) if self.batch_budget else ()
+        base = list(base_constraints)
+        selector = self.strategy_selector
+        selection = None
+        widths = []
+        if screened or isinstance(selector, LPStrategySelector):
+            sense = cp.Minimize(objective) if minimize else cp.Maximize(objective)
+            nominal = cp.Problem(sense, base)
+        if isinstance(selector, LPStrategySelector):
+            # One threshold plus one slack per uncertain coordinate. Never
+            # include blocked rows in either the plan or the promotion pool.
+            widths = [
+                a.uncertainty_dimension + 1
+                if can_promote_budget(a) and self._exclusion(d, recovery=True) is None
+                else 0
+                for a, d in zip(atom_list, descriptions, strict=True)
+            ]
+            selection = selector._initial(
+                nominal=nominal,
+                x=x,
+                solver=solver,
+                expected_resolves=self.expected_resolves,
+                batch_budget=self.batch_budget,
+                built_in=all(map(can_batch_budget, atom_list)),
+                widths=widths,
+                screened=screened,
+            )
+            screened = screened or selection.plan == "screened"
+        context = self._context(
+            atom_list, descriptions, solver, robust_tolerance, x.size, screened=screened
         )
+        residuals = active = status = None
+        nominal_seconds = screening_seconds = 0.0
+        if screened:
+            residuals, nominal_seconds, screening_seconds = self._screen(
+                nominal,
+                x,
+                atom_list,
+                budget_groups,
+                solver,
+                solve_kwargs,
+                robust_tolerance,
+            )
+            status = nominal.status
+            if residuals is not None:
+                active = [r >= -active_tolerance for r in residuals]
+                context = replace(
+                    context,
+                    screened_active_fraction=sum(active) / len(active)
+                    if active
+                    else 0.0,
+                )
+            if selection is not None and selection.plan == "screened":
+                selection = selector._after_screen(
+                    selection,
+                    widths,
+                    active,
+                    promotion_enabled=self.budget_promotion is not None,
+                )
+
         decisions = []
-        screened = []
-        for atom, description, residual, is_active in zip(
-            atom_list, descriptions, residuals, active, strict=True
+        records = []
+        for i, (atom, description) in enumerate(
+            zip(atom_list, descriptions, strict=True)
         ):
-            if is_active:
-                decision = self._choose(description, context)
-            else:
+            if active is not None and not active[i]:
                 decision = StrategyDecision(
                     Strategy.ORACLE,
-                    f"screened inactive at nominal residual {residual:.2e} below active tolerance {active_tolerance:.2e}",
+                    f"screened inactive at nominal residual {residuals[i]:.2e} below active tolerance {active_tolerance:.2e}",
                     description.cost.cone_score,
-                    description.oracle_cost.score
-                    if description.oracle_cost is not None
-                    else None,
+                    description.oracle_cost.score if description.oracle_cost else None,
+                )
+            elif selection is not None and selection.plan != "default" and widths[i]:
+                decision = selection._decision(description, widths[i])
+            else:
+                decision = self._choose(description, context)
+            if screened and residuals is None:
+                decision = replace(
+                    decision,
+                    reason=f"nominal screen {status}; no activity estimate; {decision.reason}",
                 )
             decisions.append(decision)
-            screened.append(
-                ScreenedAtom(
-                    atom.atom_id,
-                    residual,
-                    is_active,
-                    residual > robust_tolerance,
-                    decision.strategy is Strategy.COMPILE,
+            if active is not None:
+                records.append(
+                    ScreenedAtom(
+                        atom.atom_id,
+                        residuals[i],
+                        active[i],
+                        residuals[i] > robust_tolerance,
+                        decision.strategy is Strategy.COMPILE,
+                    )
                 )
-            )
         model = self._assemble(
             objective=objective,
             x=x,
@@ -1172,8 +1253,9 @@ class ResidualCompiler:
             minimize=minimize,
             decisions=decisions,
             budget_groups=budget_groups,
-            screened_atoms=screened,
-            screening_status=nominal.status,
+            screened_atoms=records,
+            screening_status=status,
+            lp_selection=selection,
         )
         model.compilation_timing = CompilationTiming(
             perf_counter() - started, nominal_seconds, screening_seconds

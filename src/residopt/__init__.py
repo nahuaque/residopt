@@ -16,6 +16,7 @@ from .certificates import (
     compose_labels,
 )
 from .calibrated import CalibratedSelector, SpectralProfile
+from .lp_selector import LPSelection, LPStrategySelector
 from .compiler import (
     CompiledModel,
     ResidualCheck,
@@ -57,6 +58,8 @@ __all__ = [
     "CostEstimate",
     "CutPoolPolicy",
     "HighsStats",
+    "LPSelection",
+    "LPStrategySelector",
     "EllipsoidSupportAtom",
     "OracleCostEstimate",
     "OracleResult",

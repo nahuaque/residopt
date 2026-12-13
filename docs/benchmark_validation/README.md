@@ -8,6 +8,9 @@ The [persistent HiGHS comparison](budget/README.md#persistent-highs)
 measures the effect of keeping the native solver across cuts and updates.
 The [adaptive promotion study](budget/README.md#adaptive-promotion) measures
 when replacing cuts with exact LPs pays for rebuilding the native model.
+The [LP selector study](budget/README.md#lp-strategy-selection) compares
+the automatic plan against four fixed strategies across eight workloads,
+including a mix of narrow and wide rows.
 
 ## 0.3.0 results
 

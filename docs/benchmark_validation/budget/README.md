@@ -181,3 +181,90 @@ Run from the checkout with a fresh output path.
 ```bash
 uv run python benchmarks/budgeted_linear.py --promotion --csv tmp/benchmarks/promotion.csv
 ```
+
+## LP strategy selection
+
+The [LP selector](../../../README.md#strategy-selector-for-robust-lps)
+worked best relative to screening on crowded problems with wide rows
+and repeated margin changes. On that workload, selecting promotion
+reduced median time from 283.33 to 170.54 ms. Starting directly with
+promotion took 169.38 ms. For a single solve, the selector paid for a
+screen and then used cuts. Screening alone was faster on all ten seeds.
+
+Median elapsed milliseconds across ten seeds per workload from the
+[paired measurements](selector.csv). Each entry includes a fresh build
+and six verified solves, except for the last row, which has one solve.
+Shape gives resource count × product count. Widths here count uncertain
+coefficients per resource, before adding the threshold variable.
+
+| Workload | Shape | Widths | Margin changes | Full LP | Screened | Cuts | Adaptive | Selector | Selected plan |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Small, crowded | 16 × 16 | 6 | ±35% | 11.38 | 13.19 | 23.44 | 18.81 | 11.50 | Full |
+| Few bottlenecks | 80 × 40 | 10 | ±2% | 29.71 | 20.64 | 22.73 | 22.43 | 20.69 | Screened |
+| Crowded | 80 × 40 | 10 | ±35% | 85.84 | 68.32 | 95.14 | 74.33 | 67.97 | Screened |
+| Wide, few bottlenecks | 100 × 52 | 44 | ±35% | 211.96 | 32.20 | 100.60 | 35.23 | 32.80 | Screened |
+| Wide, crowded | 100 × 52 | 44 | ±2% | 184.36 | 108.83 | 81.56 | 76.16 | 81.74 | Adaptive |
+| Wide, shifting | 100 × 52 | 44 | ±35% | 463.61 | 283.33 | 180.42 | 169.38 | 170.54 | Adaptive |
+| Mixed, crowded | 120 × 52 | 6 and 44 | ±35% | 319.76 | 193.98 | 175.87 | 139.94 | 170.38 | Adaptive with narrow rows compiled |
+| Single, crowded | 100 × 52 | 44 | — | 51.94 | 37.25 | 38.17 | 36.29 | 44.57 | Cuts |
+
+For each workload and seed, divide each measured time by the fastest
+of the **four fixed plans** on that input. Each pair gets equal weight
+in the geometric mean. The selector ran separately and paid all its own
+planning costs. Small differences between runs of the same plan can
+reflect timing noise.
+
+| Method | Geometric mean ratio | Worst ratio | Total time across 80 inputs |
+| --- | ---: | ---: | ---: |
+| Full LP | 2.02× | 7.62× | 13.71 s |
+| Screened | 1.20× | 2.04× | 7.66 s |
+| Cuts | 1.44× | 3.97× | 7.25 s |
+| Adaptive | 1.12× | 2.00× | 5.81 s |
+| Selector | 1.08× | 1.54× | 6.03 s |
+
+Adaptive promotion had the lowest total time. The selector had the
+lowest geometric mean and worst ratio. In the mixed case it immediately
+compiled 10–23 active narrow rows and left wide rows on cuts with one
+possible promotion round. That split beat screening on nine seeds, but
+its median was 22% higher than starting every row on adaptive cuts.
+These results support selecting across workloads. They leave open when
+compiling the narrow rows up front pays off.
+
+### Protocol and limits
+
+- Pilot runs on separate seeds 9470–9472 and 9480–9481 informed two
+  round-number thresholds. At most 192 auxiliary variables triggers full
+  compilation. Otherwise the selector solves the nominal LP once and
+  packs whole active groups from narrowest to widest up to 1,024
+  auxiliaries. A row with `d` deviations costs `d + 1`. If active groups
+  exceed that limit the remaining rows use cuts for a single solve and
+  allow one promotion round for repeated solves. The policy sees the
+  initial problem and solve count only. It never sees future prices or
+  timings from the benchmark.
+- Test seeds 9600–9609 use the same generator, capacity ranges, audit,
+  solver, software versions and machine as the preceding experiments.
+  Mixed rows alternate widths. Cases with the same shape, widths and
+  capacity pattern share the initial problem for a given seed. All
+  methods get the same inputs and retain cuts until promotion.
+- Each method has an untimed warmup. The starting order rotates and
+  reverses so each method occupies each position twice per workload.
+  One trial per input and method times model construction, any nominal
+  solve and screening, parameter changes, all master attempts including
+  rebuilds, verification and independent checks. Input generation and
+  CSV writing are outside the timer. The selector's `screening_seconds`
+  is a subset of its total time.
+- All 2,150 timed solves passed independent robust, box and objective
+  checks at 1e-6. Maximum violation was below 3.1e-11 and maximum objective
+  spread across plans at any update was below 1e-12. The trial also
+  checks the selected auxiliary count against the emitted row strategies
+  and audits promotions, cut counts and native builds.
+- This tests synthetic product mixes with positive deviations and a
+  budget of 2.5 on one machine. The limits are heuristics. The comparison
+  does not establish their suitability for other problem families, solver
+  settings or update patterns.
+
+Run from the checkout with a fresh output path.
+
+```bash
+uv run python benchmarks/budgeted_linear.py --selector --csv tmp/benchmarks/lp-selector.csv
+```

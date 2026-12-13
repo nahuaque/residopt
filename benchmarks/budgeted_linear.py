@@ -1,4 +1,4 @@
-"""Compare verified six-solve product mixes against a vectorized budget LP."""
+"""Compare verified budget LP strategies on synthetic product mixes."""
 
 import argparse
 import csv
@@ -14,6 +14,7 @@ from residopt import (
     BudgetedLinearAtom,
     BudgetPromotionPolicy,
     BudgetSupportAtom,
+    LPStrategySelector,
     ResidualCompiler,
 )
 
@@ -33,30 +34,47 @@ ARMS = (
     "vectorized",
 )
 PROMOTION_ARMS = ("batched", "screened", "cuts", "adaptive", "unlimited")
+SELECTOR_ARMS = ("batched", "screened", "cuts", "adaptive", "selector")
+
+# Separate test seeds and shapes from the pilot used to choose size limits.
+# Each tuple gives resources, products, uncertain widths, crowded limits,
+# margin spread and solve count. A tuple of widths alternates by row.
+SELECTOR_CASES = {
+    "small": (16, 16, 6, True, 0.35, 6),
+    "few": (80, 40, 10, False, 0.02, 6),
+    "crowded": (80, 40, 10, True, 0.35, 6),
+    "wide_few": (100, 52, 44, False, 0.35, 6),
+    "wide": (100, 52, 44, True, 0.02, 6),
+    "wide_shifting": (100, 52, 44, True, 0.35, 6),
+    "mixed": (120, 52, (6, 44), True, 0.35, 6),
+    "single": (100, 52, 44, True, 0.0, 1),
+}
 
 
-def instance(seed, crowded, *, spread=0.02):
+def instance(seed, crowded, *, spread=0.02, m=96, n=48, widths=12, solves=6):
     rng = np.random.default_rng(seed)
-    m, n = 96, 48
     nominal = rng.uniform(0.4, 1.6, (m, n))
-    # Every product consumes each resource, but only twelve product
-    # coefficients in each row are uncertain.
-    columns = np.argsort(rng.random((m, n)), axis=1)[:, :12]
+    # Every product consumes each resource. Only a subset is uncertain.
+    counts = np.resize(widths, m)
+    order = np.argsort(rng.random((m, n)), axis=1)
+    i, j = np.nonzero(np.arange(n) < counts[:, None])
+    ij = i, order[i, j]
     extra = np.zeros_like(nominal)
-    ij = np.arange(m)[:, None], columns
-    extra[ij] = nominal[ij] * rng.uniform(0.1, 0.6, columns.shape)
+    extra[ij] = nominal[ij] * rng.uniform(0.1, 0.6, len(i))
     fraction = rng.uniform(0.65, 0.85, m)
     fraction[:3] = [0.46, 0.47, 0.48]
     if crowded:
         fraction = rng.uniform(0.455, 0.485, m)
     cap = nominal.sum(axis=1) * fraction
     price = rng.uniform(0.6, 1.4, n)
-    updates = np.vstack([price, price * rng.uniform(1 - spread, 1 + spread, (5, n))])
+    updates = np.vstack(
+        [price, price * rng.uniform(1 - spread, 1 + spread, (solves - 1, n))]
+    )
     return nominal, extra, cap, updates
 
 
 def trial(arm, nominal, extra, cap, updates, *, backend="cvxpy", track_promotion=False):
-    track_promotion = track_promotion or arm in ("adaptive", "unlimited")
+    track_promotion = track_promotion or arm in ("adaptive", "unlimited", "selector")
     m, n = nominal.shape
     start = perf_counter()
     x = cp.Variable(n)
@@ -102,9 +120,11 @@ def trial(arm, nominal, extra, cap, updates, *, backend="cvxpy", track_promotion
         elif arm == "unlimited":
             policy = BudgetPromotionPolicy(max_batches=None)
         compiler = ResidualCompiler(
-            batch_budget=arm in PROMOTION_ARMS,
+            batch_budget=arm in PROMOTION_ARMS or arm == "selector",
             max_cone_score=0 if arm == "cuts" else None,
             budget_promotion=policy,
+            strategy_selector=LPStrategySelector() if arm == "selector" else None,
+            expected_resolves=len(updates),
         )
         opts = dict(
             x=x,
@@ -115,13 +135,26 @@ def trial(arm, nominal, extra, cap, updates, *, backend="cvxpy", track_promotion
             solver="HIGHS",
             robust_tolerance=TOLERANCE,
         )
-        if arm.startswith("screened"):
-            model = compiler.compile_screened_problem(
-                **opts, solve_kwargs={k: v for k, v in SOLVER.items() if k != "solver"}
-            )
-        else:
-            model = compiler.compile_problem(**opts)
+        if arm.startswith("screened") or arm == "selector":
+            opts["solve_kwargs"] = {k: v for k, v in SOLVER.items() if k != "solver"}
+        compile_model = (
+            compiler.compile_screened_problem
+            if arm.startswith("screened")
+            else compiler.compile_problem
+        )
+        model = compile_model(**opts)
         compiled = m - len(model.oracle_atoms)
+        if arm == "selector":
+            selection = model.lp_selection
+            if selection.plan == "default":
+                raise RuntimeError("selector unexpectedly fell back")
+            initial = sum(
+                atom.uncertainty_dimension + 1
+                for atom, decision in zip(atoms, model.decisions, strict=True)
+                if decision.strategy.value == "compile"
+            )
+            if initial != selection.compiled_auxiliary_variables:
+                raise RuntimeError("selected LP size disagrees with emitted rows")
 
     objectives = []
     cuts = rounds = builds = reuses = 0
@@ -195,42 +228,68 @@ def trial(arm, nominal, extra, cap, updates, *, backend="cvxpy", track_promotion
             builds=builds if backend == "persistent_highs" else None,
             reuses=reuses if backend == "persistent_highs" else None,
         )
+    if arm == "selector":
+        result.update(
+            selected=selection.plan,
+            active=selection.active_rows,
+            active_aux=selection.active_auxiliary_variables,
+            compiled_aux=selection.compiled_auxiliary_variables,
+            screening_seconds=model.compilation_timing.nominal_solve_seconds
+            + model.compilation_timing.screening_oracle_seconds,
+        )
     return objectives, result
 
 
 def compare_promotion():
     """Compare adaptive and fixed plans on the same persistent backend."""
+    cases = {
+        "few": (96, 48, 12, False, 0.02, 6),
+        "crowded": (96, 48, 12, True, 0.02, 6),
+        "shifting": (96, 48, 12, True, 0.35, 6),
+        "few_shifting": (96, 48, 12, False, 0.35, 6),
+    }
+    return compare_plans(PROMOTION_ARMS, cases, 9400)
+
+
+def compare_plans(arms, cases, first_seed):
     results = []
 
     def run(arm, data):
         return trial(arm, *data, backend="persistent_highs", track_promotion=True)
 
-    for arm in PROMOTION_ARMS:
+    for arm in arms:
         run(arm, instance(0, False))
-    for case, crowded, spread in (
-        ("few", False, 0.02),
-        ("crowded", True, 0.02),
-        ("shifting", True, 0.35),
-        ("few_shifting", False, 0.35),
-    ):
-        for i in range(2 * len(PROMOTION_ARMS)):
-            seed = 9400 + i
-            data = instance(seed, crowded, spread=spread)
+    for case, (m, n, widths, crowded, spread, solves) in cases.items():
+        for i in range(2 * len(arms)):
+            seed = first_seed + i
+            data = instance(
+                seed, crowded, spread=spread, m=m, n=n, widths=widths, solves=solves
+            )
             # Each strategy occupies each position twice, once in each direction.
             shift = i // 2
-            order = PROMOTION_ARMS[shift:] + PROMOTION_ARMS[:shift]
+            order = arms[shift:] + arms[:shift]
             if i % 2:
                 order = order[::-1]
             rows, values = [], []
             for arm in order:
                 objectives, row = run(arm, data)
+                if "selector" in arms:
+                    row.update(solves=solves)
+                    for field in (
+                        "selected",
+                        "active",
+                        "active_aux",
+                        "compiled_aux",
+                        "screening_seconds",
+                    ):
+                        row.setdefault(field, None)
                 values.append(objectives)
                 rows.append(dict(case=case, seed=seed, **row))
             gap = np.ptp(values, axis=0).max()
             if not np.isfinite(gap) or gap > TOLERANCE:
                 raise RuntimeError(f"objective mismatch for {case} seed {seed}")
             results.extend(dict(r, max_objective_spread=gap) for r in rows)
-        for arm in PROMOTION_ARMS:
+        for arm in arms:
             times = [
                 r["total_seconds"]
                 for r in results
@@ -322,10 +381,17 @@ def main():
         action="store_true",
         help="compare fixed and adaptive LP plans on persistent HiGHS",
     )
+    comparison.add_argument(
+        "--selector",
+        action="store_true",
+        help="evaluate the LP selector against four fixed plans on fresh seeds",
+    )
     args = parser.parse_args()
     if args.csv.exists():
         parser.error("Choose a new CSV path")
-    if args.promotion:
+    if args.selector:
+        results = compare_plans(SELECTOR_ARMS, SELECTOR_CASES, 9600)
+    elif args.promotion:
         results = compare_promotion()
     elif args.persistent:
         results = compare_backends()
