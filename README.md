@@ -89,7 +89,7 @@ compiler = ResidualCompiler(strategy_selector=through_eight)
 ```
 
 The callback controls the initial plan. Certificate restrictions and hard
-cone limits still apply. Recovery can promote eligible deferred atoms if
+cone limits still apply. Recovery can compile eligible deferred atoms if
 the master is unbounded. See [verified solves](#verified-solves) below.
 
 Supported constraints and strategies
@@ -99,6 +99,8 @@ Supported constraints and strategies
 - Budget-uncertainty support constraints as exact LP certificates.
 - [Sparse budgeted linear rows](#budgeted-linear-programs) with batched
   LP compilation and verification in the development version.
+- Opt-in [adaptive promotion](#adaptive-promotion) of repeatedly violated
+  budget rows to exact LP constraints in the development version.
 - Single quadratic payloads over ellipsoids as exact spectral SOCP or S-lemma
   SDP certificates.
 - Certificate labels and propagation: exact, upper envelope, relaxation, oracle.
@@ -129,8 +131,8 @@ print(model.solve_report.max_residual)
 ```
 
 `model.problem.status` describes the CVXPY master. `model.solve_report` records
-the robust solve's status, rounds, new cuts, recovery compilations, and each
-atom's residual bounds.
+the robust solve's status, rounds, new cuts, promotions, recovery compilations
+and each atom's residual bounds.
 It is a snapshot of that solve, not a guarantee after changing parameters or
 variable values. `RobustSolveError` carries the report on solver failure,
 unverified feasibility, or exhaustion of `max_rounds`.
@@ -139,9 +141,9 @@ If a master is unbounded, `solve()` compiles eligible deferred exact atoms and
 retries. This fallback preserves the original robust constraints and respects
 the configured certificate policy and cone-size cap. It does not use upper
 envelopes or modified-model certificates to recover. `solve_report.recovered_atoms`
-records the atom IDs promoted during that solve; their decisions and certificates
-record the reason. Promoted constraints remain in the model for subsequent
-solves. Each attempt, including an unbounded one, counts toward `max_rounds`.
+lists only the atom IDs compiled for unbounded-master recovery. Their decisions
+and certificates record the reason. These constraints remain in the model for
+subsequent solves. Each attempt, including an unbounded one, counts toward `max_rounds`.
 Set `recover_unbounded=False` to disable recovery. The requested solver must
 support the emitted cones. If recovery is unavailable or the resulting master
 is still unbounded, the call raises `RobustSolveError`; an incomplete master's
@@ -185,10 +187,11 @@ for value in targets:
 Pass the policy on each call. The solver selects cuts newest first, subject to
 both `max_per_atom` and the overall `max_retained`. Each defaults to unlimited.
 Use `max_retained=0` to clear scenario cuts while reusing compiled constraints
-and prepared oracles. Limits apply at the start of the call. All cuts added
-within that solve stay in the final master, so `cut_pool_size` can exceed the
-carryover limit. It equals `cuts_retained + cuts_added`. Pruning preserves base
-constraints and compiled counterparts, including those installed by recovery.
+and prepared oracles. Limits apply at the start of the call. New cuts can
+take `cut_pool_size` above the carryover limit. Only adaptive promotion retires
+cuts during a solve. The final pool size is
+`cuts_retained + cuts_added - cuts_retired`. Pruning preserves base constraints
+and compiled counterparts, including those installed by recovery or promotion.
 Every successful solve still checks all original atoms and master constraints.
 `solve_master()` leaves the pool alone.
 
@@ -374,6 +377,50 @@ The [persistent LP study](https://github.com/nahuaque/residopt/blob/main/docs/be
 found the largest gains when changes in margins triggered many new cuts.
 Fully compiled LPs showed smaller gains.
 
+### Adaptive promotion
+
+When a few budget rows keep generating cuts, you can have Residopt replace
+those cuts with each row's exact LP counterpart. Enable this once when
+building the model. The default compiler leaves promotion off.
+
+```python
+from residopt import BudgetPromotionPolicy, ResidualCompiler
+
+compiler = ResidualCompiler(
+    budget_promotion=BudgetPromotionPolicy(after_violations=2, max_batches=1)
+)
+```
+
+With `compile_problem()`, eligible budget rows start on cuts. Include
+nominal limits or other bounds in `base_constraints` to keep the initial
+master bounded. A strategy callback or `compile_screened_problem()` keeps
+its initial choices. Only deferred rows can then move to the LP.
+Eligible rows are built-in `BudgetedLinearAtom` and `BudgetSupportAtom`
+instances with positive budget and nonempty uncertainty, and an exact LP
+for the original model allowed by the certificate policy and cone limit.
+For example, `max_cone_score=0` blocks promotion.
+
+The first violation adds a cut. By default the second promotes the row.
+The count includes earlier installed cuts even if pruned, plus the current
+violation. Suppressed duplicates and nominal screening do not count.
+The solver promotes all qualifying rows in that round together, removes
+only their cuts and solves the revised master. Every original row still
+undergoes verification. Counts and permanent LPs persist across `solve()`
+calls on the same model.
+
+Each promotion round forces a native LP rebuild with persistent HiGHS.
+The default allows one such round per model. Set `max_batches=None` to
+allow later rounds too. `solve_report.promotions` records each atom ID,
+round, violation count and number of retired cuts for this solve.
+`solve_report.promoted_atoms` lists the IDs. The updated strategies appear
+in `model.decisions` and `model.certificates`.
+
+Run `uv run python examples/adaptive_budget.py` to see a cut replaced
+after a margin change. In the [product-mix comparison](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/budget/README.md#adaptive-promotion),
+one promotion round beat cuts alone in 37 of 40 trials. Nominal screening
+was faster in 38 of 40 comparisons with promotion. Try screening first
+when the nominal solution predicts which limits will bind.
+
 ### Quadratic ellipsoid formulations
 
 `QuadraticEllipsoidAtom(..., formulation="auto")` proposes the spectral SOCP
@@ -543,13 +590,16 @@ print(asdict(model.solve_report.timing))
 print(model.solve_report.oracle_stats)  # calls, iterations, seconds per atom
 ```
 
-`master_solve_seconds`, `oracle_seconds`, `cut_build_seconds`, `recovery_seconds`,
-and `constraint_check_seconds` are disjoint wall-clock phases. The remaining
-time is available as `timing.overhead_seconds`. `solver_core_seconds` is a subset
+`master_solve_seconds`, `oracle_seconds`, `cut_build_seconds`, `promotion_seconds`,
+`recovery_seconds` and `constraint_check_seconds` are disjoint wall-clock
+phases. The remaining time is available as `timing.overhead_seconds`.
+`solver_core_seconds` is a subset
 of master time, or `None` when any solver call omits it.
 `cut_build_seconds` includes pool selection, duplicate checks and CVXPY
-master rebuilds for cuts. Native LP updates and cut synchronization are
-part of `master_solve_seconds`.
+master rebuilds for cuts. `promotion_seconds` covers installing the exact LPs,
+retiring their cuts and installing other pending cuts in the same round.
+Native LP updates, rebuilds and cut synchronization are part of
+`master_solve_seconds`.
 `final_verification_seconds` is the terminal oracle pass plus the master
 constraint check: it overlaps oracle/check time and must not be added again.
 Compilation's nominal solve and screening oracle times are subsets of its total.

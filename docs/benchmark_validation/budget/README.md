@@ -127,3 +127,57 @@ Run from the checkout with a fresh output path.
 ```bash
 uv run python benchmarks/budgeted_linear.py --persistent --csv tmp/benchmarks/persistent.csv
 ```
+
+## Adaptive promotion
+
+Starting on cuts and promoting once was faster than staying on cuts in
+37 of 40 paired trials. It beat the full LP in all 40. Screening was
+faster than one promotion round in 38 trials and had the lowest median
+time in every workload. When the nominal LP identifies the important
+rows early, screening avoids both the first cuts and a later rebuild.
+
+The table gives median elapsed milliseconds across ten seeds from the
+[raw measurements](promotion.csv). Each trial includes building the
+model and six verified solves with persistent HiGHS.
+
+| Resource limits | Margin changes | Full LP | Screened | Cuts | One promotion round | Unlimited rounds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Few bottlenecks | ±2% | 38.14 | 24.25 | 32.19 | 26.37 | 26.58 |
+| Closely spaced | ±2% | 61.19 | 42.04 | 50.11 | 46.83 | 54.60 |
+| Closely spaced | ±35% | 123.28 | 83.94 | 111.03 | 98.88 | 149.97 |
+| Few bottlenecks | ±35% | 67.27 | 26.56 | 62.09 | 37.29 | 32.37 |
+
+With few bottlenecks and large margin changes, a single promotion round
+reduced the median number of master attempts from 26 to 10 and the final
+cut count from 34.5 to 3. Allowing further promotions helped here. With
+closely spaced limits and large changes, unlimited promotion took 6–11
+extra LP builds per trial. It reduced the median final cut count from
+97.5 with one promotion round to 19.5, but took 149.97 ms against
+98.88 ms. A smaller cut pool alone is a poor guide to elapsed time.
+
+- The generator, audit, solver options and machine match the preceding
+  study. Seeds 9400–9409 cover both capacity patterns and both margin
+  ranges. Each plan gets one untimed warmup. Each occupies each position
+  twice per workload, once in each direction. The same seed across margin
+  ranges shares the initial problem. These are synthetic data with one
+  timed trial per plan and input. Small differences may reflect noise.
+- All five plans batch compatible rows and start with nominal limits.
+  `batched` compiles all 96 rows. `screened` uses nominal activity.
+  `cuts` keeps every robust row deferred. `adaptive` and `unlimited`
+  start deferred. They promote rows that reach their second violation in
+  the same round together. Only `adaptive` stops after one such round.
+  All plans retain cuts until their own row is promoted.
+- `compiled` is the initial count. Add `promoted` for the final count.
+  `cuts` counts newly installed scenarios and `retired` counts those
+  replaced by permanent LPs. Each trial checked the cut pool, the
+  number of compiled rows and one native build plus one rebuild per
+  promotion round. Timing includes those rebuilds and any nominal screen.
+- All 1,200 timed solves passed independent robust, box and objective
+  checks at 1e-6. Across the five plans the largest objective spread at
+  any update was below 6.2e-12. The largest violation was below 1.5e-11.
+
+Run from the checkout with a fresh output path.
+
+```bash
+uv run python benchmarks/budgeted_linear.py --promotion --csv tmp/benchmarks/promotion.csv
+```

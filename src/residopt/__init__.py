@@ -25,6 +25,7 @@ from .compiler import (
     SolveReport,
 )
 from .cost import (
+    BudgetPromotionPolicy,
     CostEstimate,
     OracleCostEstimate,
     StrategyDecision,
@@ -34,11 +35,19 @@ from .cost import (
 )
 from .oracles import OracleResult
 from .cut_pool import CutPoolPolicy
-from .diagnostics import CompilationTiming, HighsStats, OracleStats, SolveTiming
+from .diagnostics import (
+    BudgetPromotion,
+    CompilationTiming,
+    HighsStats,
+    OracleStats,
+    SolveTiming,
+)
 
 __all__ = [
     "AtomDescription",
     "BudgetedLinearAtom",
+    "BudgetPromotion",
+    "BudgetPromotionPolicy",
     "BudgetSupportAtom",
     "CalibratedSelector",
     "CertificateLabel",

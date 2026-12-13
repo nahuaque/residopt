@@ -22,6 +22,15 @@ def can_batch_budget(atom: RobustAtom) -> bool:
     )
 
 
+def can_promote_budget(atom: RobustAtom) -> bool:
+    """Only built-in rows with actual uncertainty need adaptive enforcement."""
+    if not can_batch_budget(atom):
+        return False
+    if isinstance(atom, BudgetedLinearAtom):
+        return atom.uncertainty_dimension > 0 and atom.budget > 0
+    return atom.Gamma > 0
+
+
 def budget_batch(
     atoms: list[BudgetAtom], x: cp.Variable
 ) -> tuple[list[cp.Constraint], dict[str, cp.Expression]]:

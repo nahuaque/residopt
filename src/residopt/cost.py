@@ -9,6 +9,29 @@ from .certificates import CertificateLabel, Strategy
 from .validation import positive_integer, positive_scalar
 
 
+@dataclass(frozen=True, kw_only=True)
+class BudgetPromotionPolicy:
+    """Promote repeatedly violated budget rows to permanent exact LPs.
+
+    The threshold includes the current violation. Earlier installed cuts
+    count even after pruning. The batch limit is per compiled model, across
+    all solves. Use None for unlimited batches.
+    """
+
+    after_violations: int = 2
+    max_batches: int | None = 1
+
+    def __post_init__(self) -> None:
+        threshold = positive_integer(self.after_violations, "after_violations")
+        if threshold < 2:
+            raise ValueError("after_violations must be at least 2")
+        object.__setattr__(self, "after_violations", threshold)
+        if self.max_batches is not None:
+            object.__setattr__(
+                self, "max_batches", positive_integer(self.max_batches, "max_batches")
+            )
+
+
 @dataclass(frozen=True)
 class CostEstimate:
     """Approximate emitted cone-model size."""

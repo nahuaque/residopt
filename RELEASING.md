@@ -17,7 +17,9 @@
    hybrid solve from each installed archive without development dependencies.
    The production example checks sparse LP batching, a deferred capacity
    that binds after a margin change and persistent HiGHS reuse across
-   three verified solves. The repeated spectral example checks
+   three verified solves. The adaptive budget example checks that a second
+   violation replaces a scenario cut with a permanent LP and that the next
+   solve reuses it. The repeated spectral example checks
    batched compilation, retained cuts, objective agreement and local timing
    estimates. Which plan the example selects can vary by machine.
 3. Check that the version is unused on [TestPyPI](https://test.pypi.org/project/residopt/)

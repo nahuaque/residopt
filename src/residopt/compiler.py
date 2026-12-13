@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from contextlib import contextmanager
 from time import perf_counter
@@ -14,6 +15,7 @@ from ._budget_batch import (
     BudgetVerification,
     budget_batch,
     can_batch_budget,
+    can_promote_budget,
     verification_groups,
 )
 from ._highs import PersistentHighs, options as highs_options
@@ -26,13 +28,20 @@ from .atoms import (
 )
 from .certificates import CertificateLabel, ResidualCertificate, Strategy, model_name
 from .cost import (
+    BudgetPromotionPolicy,
     StrategyContext,
     StrategyDecision,
     choose_strategy,
     compilation_exclusion,
 )
 from .cut_pool import CutPoolPolicy, Scenario, ScenarioKey, select_cuts
-from .diagnostics import CompilationTiming, HighsStats, OracleStats, SolveTiming
+from .diagnostics import (
+    BudgetPromotion,
+    CompilationTiming,
+    HighsStats,
+    OracleStats,
+    SolveTiming,
+)
 from .oracles import OracleResult, checked_result
 from .validation import nonnegative_scalar, positive_integer, positive_scalar
 
@@ -74,11 +83,20 @@ class SolveReport:
     cuts_discarded: int = 0
     duplicates_skipped: int = 0
     highs: HighsStats | None = None
+    promotions: tuple[BudgetPromotion, ...] = ()
+
+    @property
+    def promoted_atoms(self) -> tuple[str, ...]:
+        return tuple(p.atom_id for p in self.promotions)
+
+    @property
+    def cuts_retired(self) -> int:
+        return sum(p.cuts_retired for p in self.promotions)
 
     @property
     def cut_pool_size(self) -> int:
         """Installed scenario cuts in the final master of this solve."""
-        return self.cuts_retained + self.cuts_added
+        return self.cuts_retained + self.cuts_added - self.cuts_retired
 
     @property
     def robust_feasible(self) -> bool:
@@ -116,7 +134,7 @@ def _emit(
     batch: bool,
     batch_budget: bool,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Emit the already authorized plans into a new master or a recovery copy."""
+    """Emit previously authorized plans into a new or revised master."""
 
     def install(rows: list[Any], auxiliary: dict[str, cp.Expression]) -> None:
         if variables.keys() & auxiliary.keys():
@@ -170,13 +188,16 @@ class CompiledModel:
     atoms: tuple[RobustAtom, ...] = ()
     x: cp.Variable | None = None
     screening_status: str | None = None
-    _recovery_plans: tuple[AtomDescription, ...] = field(default=(), repr=False)
+    _exact_plans: tuple[AtomDescription, ...] = field(default=(), repr=False)
     _batch: bool = field(default=False, repr=False)
     spectral_batches: tuple[tuple[str, ...], ...] = ()
     budget_batches: tuple[tuple[str, ...], ...] = ()
     _batch_budget: bool = field(default=False, repr=False)
     _budget_groups: tuple[BudgetVerification, ...] = field(default=(), repr=False)
-    # Only scenario cuts have entries. Recovery can append permanent
+    _budget_promotion: BudgetPromotionPolicy | None = field(default=None, repr=False)
+    _violation_counts: dict[str, int] = field(default_factory=dict, repr=False)
+    _promotion_batches: int = field(default=0, init=False, repr=False)
+    # Only scenario cuts have entries. Promotion and recovery can append permanent
     # counterparts after cuts, so the pool need not be a contiguous suffix.
     _cuts: dict[int, Scenario] = field(default_factory=dict, init=False, repr=False)
     _highs: PersistentHighs | None = field(default=None, init=False, repr=False)
@@ -238,6 +259,14 @@ class CompiledModel:
         discard, seen = select_cuts(self._cuts, policy)
         if not discard:
             return seen  # Preserve CVXPY's cached master when nothing changed.
+        constraints, cuts = self._without_cuts(discard)
+        self.problem = cp.Problem(self.problem.objective, constraints)
+        self.constraints = constraints
+        self._cuts = cuts
+        return seen
+
+    def _without_cuts(self, discard: set[int]) -> tuple[list[Any], dict[int, Scenario]]:
+        """Copy the master and reindex surviving cuts without changing it."""
         constraints = []
         cuts = {}
         for index, constraint in enumerate(self.problem.constraints):
@@ -246,10 +275,7 @@ class CompiledModel:
             if index in self._cuts:
                 cuts[len(constraints)] = self._cuts[index]
             constraints.append(constraint)
-        self.problem = cp.Problem(self.problem.objective, constraints)
-        self.constraints = constraints
-        self._cuts = cuts
-        return seen
+        return constraints, cuts
 
     def _install_cuts(self, pending: list[tuple[Scenario, Any]]) -> None:
         """Publish the new constraints and their positions only after CVXPY accepts them."""
@@ -262,23 +288,35 @@ class CompiledModel:
         self.problem = problem
         self.constraints = problem.constraints
 
-    def _recover_unbounded_master(self) -> tuple[str, ...]:
-        """Install eligible exact counterparts, committing only a complete plan.
+    def _install_exact(
+        self,
+        *,
+        promote: set[str] | None = None,
+        pending: tuple[tuple[Scenario, Any], ...] = (),
+    ) -> tuple[str, ...]:
+        """Atomically publish authorized rewrites and any other cuts in this round.
 
-        The compiler captures these descriptions only when the label policy and
-        explicit cone-size cap permit compilation. Recovery cannot expand that
-        eligibility, introduce envelopes, or add artificial decision bounds.
+        Recovery installs every remaining eligible plan and leaves cuts intact.
+        Adaptive promotion replaces only selected rows and their scenario cuts.
+        Both paths use the original exact descriptions and compiler restrictions.
         """
         atoms_by_id = {atom.atom_id: atom for atom in self.oracle_atoms}
-        constraints = self.problem.constraints
-        variables = dict(self.variables)
         plans = [
             (atoms_by_id[desc.certificate.atom_id], desc)
-            for desc in self._recovery_plans
-            if desc.certificate.atom_id in atoms_by_id
+            for desc in self._exact_plans
+            if promote is None or desc.certificate.atom_id in promote
         ]
-        if not plans:
-            return ()
+        installed = tuple(atom.atom_id for atom, _ in plans)
+        ids = set(installed)
+        if promote is not None and ids != promote:
+            raise ValueError("budget promotion requires an authorized exact rewrite")
+        discard = {
+            i
+            for i, cut in self._cuts.items()
+            if promote is not None and cut.atom_id in promote
+        }
+        constraints, cuts = self._without_cuts(discard)
+        variables = dict(self.variables)
         group, budget_group = _emit(
             plans,
             self.x,
@@ -287,19 +325,27 @@ class CompiledModel:
             batch=self._batch,
             batch_budget=self._batch_budget,
         )
-        recovered = [atom.atom_id for atom, _ in plans]
-        recovered_ids = set(recovered)
+        for scenario, cut in pending:
+            cuts[len(constraints)] = scenario
+            constraints.append(cut)
         problem = cp.Problem(self.problem.objective, constraints)
         certificates = []
         decisions = []
         for certificate, decision in zip(
             self.certificates, self.decisions, strict=True
         ):
-            if certificate.atom_id in recovered_ids:
-                reason = (
-                    "compiled an exact counterpart to recover an unbounded master; "
-                    f"initial decision: {decision.reason}"
-                )
+            if certificate.atom_id in ids:
+                if promote is None:
+                    reason = (
+                        "compiled an exact counterpart to recover an unbounded master; "
+                        f"initial decision: {decision.reason}"
+                    )
+                else:
+                    count = self._violation_counts[certificate.atom_id] + 1
+                    reason = (
+                        f"promoted to an exact LP after {count} violations "
+                        f"(initially {decision.reason})"
+                    )
                 certificate = certificate.with_strategy(Strategy.COMPILE, reason)
                 decision = replace(decision, strategy=Strategy.COMPILE, reason=reason)
             certificates.append(certificate)
@@ -307,6 +353,7 @@ class CompiledModel:
 
         self.problem = problem
         self.constraints = constraints
+        self._cuts = cuts
         self.variables = variables
         if group:
             self.spectral_batches += (group,)
@@ -315,10 +362,34 @@ class CompiledModel:
         self.certificates = certificates
         self.decisions = decisions
         self.oracle_atoms = [
-            atom for atom in self.oracle_atoms if atom.atom_id not in recovered_ids
+            atom for atom in self.oracle_atoms if atom.atom_id not in ids
         ]
-        self._recovery_plans = ()
-        return tuple(recovered)
+        self._exact_plans = tuple(
+            d for d in self._exact_plans if d.certificate.atom_id not in ids
+        )
+        for name in ids:
+            self._violation_counts.pop(name, None)
+        return installed
+
+    def _promote_budget(
+        self, names: set[str], pending: list[tuple[Scenario, Any]], round_number: int
+    ) -> tuple[BudgetPromotion, ...]:
+        retired = Counter(cut.atom_id for cut in self._cuts.values())
+        events = tuple(
+            BudgetPromotion(
+                atom.atom_id,
+                round_number,
+                self._violation_counts[atom.atom_id] + 1,
+                retired[atom.atom_id],
+            )
+            for atom in self.oracle_atoms
+            if atom.atom_id in names
+        )
+        self._install_exact(promote=names, pending=tuple(pending))
+        self._promotion_batches += 1
+        if self._promotion_batches == self._budget_promotion.max_batches:
+            self._violation_counts.clear()
+        return events
 
     def solve(
         self,
@@ -341,11 +412,13 @@ class CompiledModel:
         including an unbounded attempt, counts toward max_rounds.
 
         By default all scenario cuts persist. Pass a CutPoolPolicy to limit
-        carryover at entry or suppress duplicate scenarios. The final master
-        retains every cut installed during this call until the next solve.
+        carryover at entry or suppress duplicate scenarios. Only promotion
+        can retire cuts during a solve.
 
         For continuous LPs, backend="persistent_highs" reuses a native
         HiGHS master across rounds and calls. Pass it on each solve.
+        When budget promotion is enabled, permanent LPs replace the
+        promoted rows' cuts and remain installed on subsequent solves.
         """
         self.solve_report = None
         robust_tolerance = positive_scalar(robust_tolerance, "robust_tolerance")
@@ -370,6 +443,8 @@ class CompiledModel:
         checks: list[ResidualCheck] = []
         objective: float | None = None
         recovered_atoms: tuple[str, ...] = ()
+        promotions: tuple[BudgetPromotion, ...] = ()
+        cuts_added = 0
         solve_started = perf_counter()
         highs = self._backend(backend, kwargs)
         phases = dict.fromkeys(
@@ -378,6 +453,7 @@ class CompiledModel:
                 "oracle_seconds",
                 "cut_build_seconds",
                 "recovery_seconds",
+                "promotion_seconds",
                 "constraint_check_seconds",
             ),
             0.0,
@@ -409,7 +485,7 @@ class CompiledModel:
                 master_status,
                 objective,
                 round_number,
-                len(self._cuts) - cuts_retained,
+                cuts_added,
                 robust_tolerance,
                 tuple(checks),
                 recovered_atoms,
@@ -417,6 +493,7 @@ class CompiledModel:
                 cuts_discarded=initial_size - cuts_retained,
                 duplicates_skipped=duplicates_skipped,
                 highs=highs.stats if highs is not None else None,
+                promotions=promotions,
                 timing=SolveTiming(
                     total_seconds=perf_counter() - solve_started,
                     solver_core_seconds=solver_core_seconds,
@@ -492,7 +569,7 @@ class CompiledModel:
             if (
                 master_status in {cp.UNBOUNDED, cp.UNBOUNDED_INACCURATE}
                 and recover_unbounded
-                and self._recovery_plans
+                and self._exact_plans
             ):
                 if round_number == max_rounds:
                     fail(
@@ -502,7 +579,7 @@ class CompiledModel:
                     )
                 try:
                     with measure("recovery_seconds"):
-                        recovered = self._recover_unbounded_master()
+                        recovered = self._install_exact()
                 except (TypeError, ValueError, RuntimeError, ArithmeticError) as exc:
                     fail(
                         "recovery_error",
@@ -535,6 +612,8 @@ class CompiledModel:
                 )
             objective = float(value)
             new_cuts: list[tuple[Scenario, Any]] = []
+            promote: set[str] = set()
+            counted: list[str] = []
             violated = False
             batched = {}
             for group in self._budget_groups:
@@ -592,6 +671,14 @@ class CompiledModel:
                             seen.add(key)
                         if round_number == max_rounds:
                             continue
+                        if atom.atom_id in self._violation_counts and can_batch_budget(
+                            atom
+                        ):
+                            count = self._violation_counts[atom.atom_id] + 1
+                            if count >= self._budget_promotion.after_violations:
+                                promote.add(atom.atom_id)
+                                continue
+                            counted.append(atom.atom_id)
                         if (
                             highs is not None
                             and can_batch_budget(atom)
@@ -648,21 +735,40 @@ class CompiledModel:
                 report("verified", round_number)
                 return objective
             if round_number < max_rounds:
-                if not new_cuts:
+                if not new_cuts and not promote:
                     fail(
                         "verification_failed",
                         "all violated scenarios already have cuts in the master",
                         round_number,
                     )
                 try:
-                    with measure("cut_build_seconds"):
-                        self._install_cuts(new_cuts)
-                except (TypeError, ValueError, RuntimeError) as exc:
+                    if promote:
+                        with measure("promotion_seconds"):
+                            promotions += self._promote_budget(
+                                promote, new_cuts, round_number
+                            )
+                        oracle_ids.difference_update(promote)
+                    else:
+                        with measure("cut_build_seconds"):
+                            self._install_cuts(new_cuts)
+                except (TypeError, ValueError, RuntimeError, ArithmeticError) as exc:
+                    if promote:
+                        fail(
+                            "promotion_error",
+                            f"could not promote budget rows: {exc}",
+                            round_number,
+                        )
                     fail(
                         "cut_error",
                         f"could not install scenario cuts: {exc}",
                         round_number,
                     )
+                cuts_added += len(new_cuts)
+                # Count only committed cuts. A pruned cut remains evidence of
+                # a violation, while a duplicate suppressed above does not.
+                if self._violation_counts:
+                    for atom_id in counted:
+                        self._violation_counts[atom_id] += 1
         fail(
             "iteration_limit",
             f"robust solve reached max_rounds={max_rounds} without verification",
@@ -686,6 +792,7 @@ class ResidualCompiler:
         expected_resolves: int = 1,
         batch_spectral: bool = True,
         batch_budget: bool = True,
+        budget_promotion: BudgetPromotionPolicy | None = None,
     ) -> None:
         if acceptable_labels is None:
             acceptable_labels = (
@@ -712,6 +819,11 @@ class ResidualCompiler:
         if not isinstance(batch_budget, bool):
             raise ValueError("batch_budget must be a boolean")
         self.batch_budget = batch_budget
+        if budget_promotion is not None and not isinstance(
+            budget_promotion, BudgetPromotionPolicy
+        ):
+            raise TypeError("budget_promotion must be a BudgetPromotionPolicy or None")
+        self.budget_promotion = budget_promotion
         self.expected_resolves = positive_integer(
             expected_resolves, "expected_resolves"
         )
@@ -834,17 +946,39 @@ class ResidualCompiler:
         variables = {x.name(): x}
         certificates = []
         oracle_atoms = []
-        recovery_plans = []
+        exact_plans = []
+        counts = {}
         plans = []
-        for atom, description, decision in zip(
-            atoms, descriptions, decisions, strict=True
+        for i, (atom, description, decision) in enumerate(
+            zip(atoms, descriptions, decisions, strict=True)
         ):
+            adaptive = (
+                self.budget_promotion is not None
+                and can_promote_budget(atom)
+                and description.certificate.output == "LP"
+                and self._exclusion(description, recovery=True) is None
+            )
+            # Preserve nominal screening and explicit strategy choices.
+            if (
+                adaptive
+                and screening_status is None
+                and self.strategy_selector is None
+                and decision.strategy is Strategy.COMPILE
+            ):
+                decision = replace(
+                    decision,
+                    strategy=Strategy.ORACLE,
+                    reason="start with cuts for adaptive budget promotion",
+                )
+                decisions[i] = decision
             if decision.strategy is Strategy.COMPILE:
                 plans.append((atom, description))
             else:
                 oracle_atoms.append(atom)
                 if self._exclusion(description, recovery=True) is None:
-                    recovery_plans.append(description)
+                    exact_plans.append(description)
+                    if adaptive:
+                        counts[atom.atom_id] = 0
             certificates.append(
                 description.certificate.with_strategy(
                     decision.strategy, decision.reason
@@ -876,12 +1010,14 @@ class ResidualCompiler:
             tuple(atoms),
             x,
             screening_status=screening_status,
-            _recovery_plans=tuple(recovery_plans),
+            _exact_plans=tuple(exact_plans),
             _batch=self.batch_spectral,
             spectral_batches=(group,) if group else (),
             budget_batches=(budget_group,) if budget_group else (),
             _batch_budget=self.batch_budget,
             _budget_groups=budget_groups,
+            _budget_promotion=self.budget_promotion,
+            _violation_counts=counts,
         )
 
     def compile_problem(

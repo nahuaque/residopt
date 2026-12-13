@@ -10,7 +10,12 @@ import cvxpy as cp
 import numpy as np
 from scipy import sparse
 
-from residopt import BudgetedLinearAtom, BudgetSupportAtom, ResidualCompiler
+from residopt import (
+    BudgetedLinearAtom,
+    BudgetPromotionPolicy,
+    BudgetSupportAtom,
+    ResidualCompiler,
+)
 
 TOLERANCE = 1e-6
 SOLVER = dict(
@@ -27,6 +32,7 @@ ARMS = (
     "screened",
     "vectorized",
 )
+PROMOTION_ARMS = ("batched", "screened", "cuts", "adaptive", "unlimited")
 
 
 def instance(seed, crowded, *, spread=0.02):
@@ -49,7 +55,8 @@ def instance(seed, crowded, *, spread=0.02):
     return nominal, extra, cap, updates
 
 
-def trial(arm, nominal, extra, cap, updates, *, backend="cvxpy"):
+def trial(arm, nominal, extra, cap, updates, *, backend="cvxpy", track_promotion=False):
+    track_promotion = track_promotion or arm in ("adaptive", "unlimited")
     m, n = nominal.shape
     start = perf_counter()
     x = cp.Variable(n)
@@ -89,9 +96,15 @@ def trial(arm, nominal, extra, cap, updates, *, backend="cvxpy"):
                 BudgetedLinearAtom(str(i), nominal[i], extra[i], 2.5, cap[i])
                 for i in range(m)
             ]
+        policy = None
+        if arm == "adaptive":
+            policy = BudgetPromotionPolicy()
+        elif arm == "unlimited":
+            policy = BudgetPromotionPolicy(max_batches=None)
         compiler = ResidualCompiler(
-            batch_budget=arm in ("batched", "screened", "cuts"),
+            batch_budget=arm in PROMOTION_ARMS,
             max_cone_score=0 if arm == "cuts" else None,
+            budget_promotion=policy,
         )
         opts = dict(
             x=x,
@@ -112,6 +125,7 @@ def trial(arm, nominal, extra, cap, updates, *, backend="cvxpy"):
 
     objectives = []
     cuts = rounds = builds = reuses = 0
+    promotions = batches = retired = 0
     worst = -np.inf
     for price in updates:
         margin.value = price
@@ -128,6 +142,16 @@ def trial(arm, nominal, extra, cap, updates, *, backend="cvxpy"):
                 raise RuntimeError(f"unverified master for {arm}")
             cuts += report.cuts_added
             rounds += report.rounds
+            if track_promotion:
+                promotions += len(report.promotions)
+                batches += len({p.round_number for p in report.promotions})
+                retired += report.cuts_retired
+                if (
+                    report.cut_pool_size != cuts - retired
+                    or compiled + promotions != m - len(model.oracle_atoms)
+                    or report.recovered_atoms
+                ):
+                    raise RuntimeError(f"inconsistent promotion accounting for {arm}")
             if report.highs is not None:
                 builds += report.highs.builds
                 reuses += report.highs.reuses
@@ -155,8 +179,15 @@ def trial(arm, nominal, extra, cap, updates, *, backend="cvxpy"):
         total_seconds=perf_counter() - start,
     )
     if backend == "persistent_highs":
-        if builds != 1 or builds + reuses != rounds:
-            raise RuntimeError(f"expected a single persistent LP for {arm}")
+        if builds != 1 + batches or builds + reuses != rounds:
+            raise RuntimeError(f"unexpected persistent LP build count for {arm}")
+    if track_promotion:
+        result.update(
+            promoted=promotions,
+            promotion_batches=batches,
+            retired=retired,
+            final_cuts=cuts - retired,
+        )
     if arm != "vectorized":
         result.update(
             backend=backend,
@@ -165,6 +196,48 @@ def trial(arm, nominal, extra, cap, updates, *, backend="cvxpy"):
             reuses=reuses if backend == "persistent_highs" else None,
         )
     return objectives, result
+
+
+def compare_promotion():
+    """Compare adaptive and fixed plans on the same persistent backend."""
+    results = []
+
+    def run(arm, data):
+        return trial(arm, *data, backend="persistent_highs", track_promotion=True)
+
+    for arm in PROMOTION_ARMS:
+        run(arm, instance(0, False))
+    for case, crowded, spread in (
+        ("few", False, 0.02),
+        ("crowded", True, 0.02),
+        ("shifting", True, 0.35),
+        ("few_shifting", False, 0.35),
+    ):
+        for i in range(2 * len(PROMOTION_ARMS)):
+            seed = 9400 + i
+            data = instance(seed, crowded, spread=spread)
+            # Each strategy occupies each position twice, once in each direction.
+            shift = i // 2
+            order = PROMOTION_ARMS[shift:] + PROMOTION_ARMS[:shift]
+            if i % 2:
+                order = order[::-1]
+            rows, values = [], []
+            for arm in order:
+                objectives, row = run(arm, data)
+                values.append(objectives)
+                rows.append(dict(case=case, seed=seed, **row))
+            gap = np.ptp(values, axis=0).max()
+            if not np.isfinite(gap) or gap > TOLERANCE:
+                raise RuntimeError(f"objective mismatch for {case} seed {seed}")
+            results.extend(dict(r, max_objective_spread=gap) for r in rows)
+        for arm in PROMOTION_ARMS:
+            times = [
+                r["total_seconds"]
+                for r in results
+                if (r["case"], r["arm"]) == (case, arm)
+            ]
+            print(case, arm, f"{median(times) * 1000:.2f} ms")
+    return results
 
 
 def compare_backends():
@@ -238,15 +311,26 @@ def compare_batching():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--csv", type=Path, required=True)
-    parser.add_argument(
+    comparison = parser.add_mutually_exclusive_group()
+    comparison.add_argument(
         "--persistent",
         action="store_true",
         help="compare CVXPY and persistent HiGHS for three LP plans",
     )
+    comparison.add_argument(
+        "--promotion",
+        action="store_true",
+        help="compare fixed and adaptive LP plans on persistent HiGHS",
+    )
     args = parser.parse_args()
     if args.csv.exists():
         parser.error("Choose a new CSV path")
-    results = compare_backends() if args.persistent else compare_batching()
+    if args.promotion:
+        results = compare_promotion()
+    elif args.persistent:
+        results = compare_backends()
+    else:
+        results = compare_batching()
     args.csv.parent.mkdir(exist_ok=True, parents=True)
     with args.csv.open("x", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=results[0], lineterminator="\n")

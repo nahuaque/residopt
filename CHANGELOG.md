@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add opt-in `BudgetPromotionPolicy` for repeated violations of built-in
+  budget rows. The default policy promotes on the second violation and
+  limits promotion to one round per model. Track permanent LP rewrites,
+  retired cuts and time in `solve_report.promotions`, `cuts_retired` and
+  `timing.promotion_seconds`. See the [example](examples/adaptive_budget.py)
+  and [comparison](docs/benchmark_validation/budget/README.md#adaptive-promotion).
 - Add opt-in `backend="persistent_highs"` for repeated continuous LP solves.
   Update costs, bounds and built-in budget cuts in place and report native
   work in `solve_report.highs`. CVXPY remains the default. Declare

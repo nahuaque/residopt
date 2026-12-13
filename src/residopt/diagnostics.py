@@ -4,6 +4,16 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
+class BudgetPromotion:
+    """One permanent LP rewrite installed during a verified solve attempt."""
+
+    atom_id: str
+    round_number: int
+    violations: int
+    cuts_retired: int
+
+
+@dataclass(frozen=True)
 class HighsStats:
     """Native work during one persistent solve, summed over master rounds."""
 
@@ -42,7 +52,7 @@ class OracleStats:
 class SolveTiming:
     """Wall-clock phase times and explicitly overlapping diagnostic subsets.
 
-    master_solve, oracle, cut_build, recovery, and constraint_check are disjoint.
+    Master, oracle, cut, promotion, recovery and constraint checks are disjoint.
     cut_build includes retention, duplicate checks and CVXPY rebuilds for cuts.
     master_solve includes native HiGHS updates and cut synchronization.
     solver_core is a subset of master_solve (None if any solver omits its time).
@@ -59,6 +69,7 @@ class SolveTiming:
     recovery_seconds: float = 0.0
     constraint_check_seconds: float = 0.0
     final_verification_seconds: float = 0.0
+    promotion_seconds: float = 0.0
 
     @property
     def overhead_seconds(self) -> float:
@@ -69,6 +80,7 @@ class SolveTiming:
                 self.master_solve_seconds
                 + self.oracle_seconds
                 + self.cut_build_seconds
+                + self.promotion_seconds
                 + self.recovery_seconds
                 + self.constraint_check_seconds
             ),
