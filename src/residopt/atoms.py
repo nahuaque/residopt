@@ -13,6 +13,7 @@ from scipy import sparse
 from scipy.linalg import lu_factor, lu_solve
 from scipy.linalg.blas import dnrm2
 
+from ._budget import SparseRow, budget_point, validate_point
 from .certificates import CertificateLabel, ResidualCertificate
 from .cost import CostEstimate, OracleCostEstimate
 from .oracles import OracleResult, PreparedQuadraticBall
@@ -130,9 +131,18 @@ class _AtomMethods:
         # NumPy restores writable arrays; reconstruct to validate and freeze them.
         self.__init__(**state)
 
-    def _validate_common(self) -> None:
+    def _validate_options(self) -> None:
         if not isinstance(self.atom_id, str) or not self.atom_id.strip():
             raise ValueError("atom_id must be a nonempty string")
+        self.oracle_calls_estimate = positive_integer(
+            self.oracle_calls_estimate, "oracle_calls_estimate"
+        )
+        self.oracle_tolerance = positive_scalar(
+            self.oracle_tolerance, "oracle_tolerance"
+        )
+
+    def _validate_common(self) -> None:
+        self._validate_options()
         self.S = finite_array(self.S, "S", 2)
         self.s0 = finite_array(self.s0, "s0", 1)
         self.g = finite_array(self.g, "g", 1)
@@ -142,12 +152,6 @@ class _AtomMethods:
             or len(self.s0) != self.uncertainty_dimension
         ):
             raise ValueError("S, s0, g, and uncertainty dimensions are inconsistent")
-        self.oracle_calls_estimate = positive_integer(
-            self.oracle_calls_estimate, "oracle_calls_estimate"
-        )
-        self.oracle_tolerance = positive_scalar(
-            self.oracle_tolerance, "oracle_tolerance"
-        )
 
     def validate_x(self, x: cp.Expression) -> None:
         decision_expression(x, len(self.g))
@@ -165,13 +169,20 @@ class _AtomMethods:
         # when the resulting residual is close to zero.
         if not isfinite(scenario) or abs(scenario - support) > tolerance:
             raise RuntimeError("scenario and support disagree beyond tolerance")
-        offset = (*_dot_terms(-self.g, x), -self.h)
+        offset = self._offset(x)
         residual = fsum((scenario, *offset))
-        rounding = (len(x) + len(point) + 2) * ulp(support)
+        rounding = (self._exposure_width + len(point) + 2) * ulp(support)
         upper = fsum((support, rounding, *offset))
         if rounding > tolerance and abs(residual) <= rounding:
             raise RuntimeError("support rounding exceeds the requested tolerance")
         return OracleResult(residual, max(residual, upper), point)
+
+    def _offset(self, x: np.ndarray) -> tuple[float, ...]:
+        return (*_dot_terms(-self.g, x), -self.h)
+
+    @property
+    def _exposure_width(self) -> int:
+        return len(self.g)
 
     def residual_value(self, x_value: Any, *, tolerance: float = 1e-8) -> float:
         """Return a numerical upper bound on the robust residual."""
@@ -201,7 +212,8 @@ class _AtomMethods:
             },
         )
         oracle_cost = OracleCostEstimate(
-            dimension=self.uncertainty_dimension,
+            # Even a deterministic row needs one residual evaluation.
+            dimension=max(1, self.uncertainty_dimension),
             calls_estimate=self.oracle_calls_estimate,
             tolerance=self.oracle_tolerance,
         )
@@ -373,27 +385,113 @@ class BudgetSupportAtom(_AtomMethods):
         tolerance = positive_scalar(tolerance, "tolerance")
         x = decision_value(x_value, len(self.g))
         s = _affine(self.S, x, self.s0)
-        remaining = self.Gamma
-        point = np.zeros_like(s)
-        for index in np.argsort(-s, kind="stable"):
-            if remaining <= 0 or s[index] <= 0:
-                break
-            point[index] = min(1.0, remaining)
-            remaining -= point[index]
+        point = budget_point(s, self.Gamma)
         support = float(s @ point)
         return self._support_result(x, point, support, support, tolerance)
 
     def scenario_cut(self, x: cp.Expression, point: Any) -> Any:
         self.validate_x(x)
-        point = finite_array(point, "point", 1)
-        if (
-            point.shape != (self.uncertainty_dimension,)
-            or np.any(point < 0)
-            or np.any(point > 1)
-            or point.sum() > self.Gamma + 1e-10
-        ):
-            raise ValueError("point must belong to the atom's budget uncertainty set")
+        point = validate_point(point, self.uncertainty_dimension, self.Gamma)
         return point @ (self.S @ x + self.s0) <= self.g @ x + self.h
+
+
+@dataclass
+class BudgetedLinearAtom(_AtomMethods):
+    """Enforce (nominal + deviations * u) @ x <= rhs for all budget scenarios.
+
+    Coordinates of u correspond to the nonzero deviations in increasing
+    column order. Each lies in [0, 1] and their sum is at most budget.
+    """
+
+    atom_id: str
+    nominal: Any
+    deviations: Any
+    budget: float
+    rhs: float
+    oracle_calls_estimate: int = 10
+    oracle_tolerance: float = 1e-3
+
+    def __post_init__(self) -> None:
+        self._validate_options()
+        self.nominal = SparseRow.from_vector(self.nominal, "nominal")
+        self.deviations = SparseRow.from_vector(self.deviations, "deviations")
+        if self.nominal.size != self.deviations.size:
+            raise ValueError("nominal and deviations must have the same size")
+        self.budget = nonnegative_scalar(self.budget, "budget")
+        self.rhs = finite_scalar(self.rhs, "rhs")
+        self._freeze_data()
+
+    @property
+    def uncertainty_dimension(self) -> int:
+        return len(self.deviations.indices)
+
+    def validate_x(self, x: cp.Expression) -> None:
+        decision_expression(x, self.nominal.size)
+
+    def describe(self) -> AtomDescription:
+        d = self.uncertainty_dimension
+        return self._description(
+            CostEstimate(linear_inequalities=2 * d + 2 if d and self.budget else 1),
+            "budgeted_linear_lp",
+            "LP",
+            "LP strong duality for one-sided coefficient deviations and a nonnegative budget",
+            budget=self.budget,
+            nominal_nonzeros=len(self.nominal.indices),
+        )
+
+    def compile(self, x: cp.Expression) -> CompiledAtom:
+        self.validate_x(x)
+        limit = self.rhs - (self.nominal.matrix() @ x)[0]
+        d = self.uncertainty_dimension
+        if not d or not self.budget:
+            return self._compiled([limit >= 0], {})
+        beta = cp.Variable(nonneg=True, name=f"{self.atom_id}_beta")
+        p = cp.Variable(d, nonneg=True, name=f"{self.atom_id}_p")
+        slopes = self.deviations.exposure_matrix() @ x
+        return self._compiled(
+            [beta + p >= slopes, min(self.budget, d) * beta + cp.sum(p) <= limit],
+            {beta.name(): beta, p.name(): p},
+        )
+
+    def _offset(self, x: np.ndarray) -> tuple[float, ...]:
+        row = self.nominal
+        return (*_dot_terms(row.data, x[row.indices]), -self.rhs)
+
+    @property
+    def _exposure_width(self) -> int:
+        # Each uncertain coefficient multiplies exactly one decision. Other
+        # columns cannot contribute rounding error to the support.
+        return 1
+
+    def oracle(self, x_value: Any, *, tolerance: float = 1e-8) -> OracleResult:
+        tolerance = positive_scalar(tolerance, "tolerance")
+        x = decision_value(x_value, self.nominal.size)
+        row = self.deviations
+        with np.errstate(over="raise", invalid="raise", under="raise"):
+            slopes = (
+                row.data * x[row.indices] if self.budget else np.zeros(len(row.data))
+            )
+        point = budget_point(slopes, self.budget)
+        support = float(slopes @ point)
+        return self._support_result(x, point, support, support, tolerance)
+
+    def scenario_cut(self, x: cp.Expression, point: Any) -> Any:
+        self.validate_x(x)
+        point = validate_point(point, self.uncertainty_dimension, self.budget)
+        lhs = (self.nominal.matrix() @ x)[0]
+        if point.any():
+            deviations = self.deviations
+            active = np.flatnonzero(point)
+            cut = sparse.csr_matrix(
+                (
+                    deviations.data[active] * point[active],
+                    deviations.indices[active],
+                    [0, len(active)],
+                ),
+                shape=(1, deviations.size),
+            )
+            lhs += (cut @ x)[0]
+        return lhs <= self.rhs
 
 
 _SDP_TEMPLATE = "s_lemma_quadratic_ellipsoid_sdp"

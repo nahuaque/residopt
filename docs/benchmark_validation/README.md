@@ -1,8 +1,13 @@
 # Benchmark guide
 
+## Development version
+
+The [budgeted LP study](budget/README.md) compares batched assembly and
+verification against individual rows and a vectorized product-mix LP.
+
 ## 0.3.0 results
 
-The [batching study](batching/README.md) measures the current compiler
+The [batching study](batching/README.md) measures the 0.3.0 compiler
 settings on synthetic problems and Halm sensor networks. Timings include
 setup, screening when enabled, and numerical verification. Each row below
 compares plans on the same inputs with CLARABEL on one machine.

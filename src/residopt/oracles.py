@@ -44,7 +44,8 @@ class OracleResult:
         object.__setattr__(self, "residual", residual)
         object.__setattr__(self, "upper_bound", upper)
         object.__setattr__(self, "iterations", iterations)
-        point = finite_array(self.point, "oracle point", 1)
+        # A deterministic budget row has no uncertain coordinates.
+        point = finite_array(self.point, "oracle point", 1, allow_empty=True)
         object.__setattr__(self, "point", immutable_array(point))
 
 

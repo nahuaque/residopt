@@ -15,9 +15,10 @@
    The script checks the lockfile, lint, formatting and tests. It builds the
    wheel from the source archive, checks both with Twine and runs a verified
    hybrid solve from each installed archive without development dependencies.
-   It also runs the repeated spectral example, checking batched compilation,
-   retained cuts, objective agreement and local timing estimates. Which plan
-   the example selects can vary by machine.
+   The production example checks sparse LP batching and a deferred capacity
+   that binds after a margin change. The repeated spectral example checks
+   batched compilation, retained cuts, objective agreement and local timing
+   estimates. Which plan the example selects can vary by machine.
 3. Check that the version is unused on [TestPyPI](https://test.pypi.org/project/residopt/)
    and [PyPI](https://pypi.org/project/residopt/). Review, commit and push the changes,
    then wait for the Python 3.13 and 3.14 jobs to pass on the release commit.

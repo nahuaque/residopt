@@ -97,6 +97,8 @@ Supported constraints and strategies
 
 - Ellipsoidal linear support constraints as exact SOCP certificates.
 - Budget-uncertainty support constraints as exact LP certificates.
+- [Sparse budgeted linear rows](#budgeted-linear-programs) with batched
+  LP compilation and verification in the development version.
 - Single quadratic payloads over ellipsoids as exact spectral SOCP or S-lemma
   SDP certificates.
 - Certificate labels and propagation: exact, upper envelope, relaxation, oracle.
@@ -255,6 +257,67 @@ reports whether screening and spectral batching are enabled and the ordered
 dimensions of eligible spectral atoms.
 The callback returns a `StrategyDecision`. Certificate acceptance and the
 configured cone-size cap still apply. The default remains the score heuristic.
+
+### Budgeted linear programs
+
+The development version adds `BudgetedLinearAtom`. This example compiles
+two independent resource limits. To see how a change in product margins
+can make a third limit binding, run `uv run python examples/budgeted_production.py`
+from a source checkout.
+
+```python
+import cvxpy as cp
+from scipy import sparse
+from residopt import BudgetedLinearAtom, ResidualCompiler
+
+x = cp.Variable(3, nonneg=True)
+rows = [
+    BudgetedLinearAtom("machine", nominal=[2, 1, 0],
+                       deviations=sparse.csr_matrix([[1, 0.5, 0]]),
+                       budget=1.5, rhs=6),
+    BudgetedLinearAtom("labor", nominal=[0, 1, 2],
+                       deviations=[0, 0.5, 1], budget=1, rhs=6),
+]
+model = ResidualCompiler().compile_problem(
+    x=x, objective=[3, 2, 3] @ x, minimize=False, atoms=rows
+)
+value = model.solve(solver="HIGHS", robust_tolerance=1e-6)
+print(value, model.budget_batches, model.solve_report.max_residual)
+```
+
+For each row, the nominal usage is `nominal @ x`. The worst case adds
+the largest positive values of `deviations[j] * x[j]` up to that row's
+budget. A budget of 1.5 allows one full deviation and half the next.
+Deviations are signed, one-sided changes. A negative product consumes
+no budget. Use `BudgetSupportAtom` for general affine exposures `S @ x + s0`.
+
+Pass one-dimensional vectors or SciPy sparse rows of the decision width.
+The atom copies and sums repeated sparse entries and drops zeros.
+`row.deviations.indices` gives the decision columns for the compact
+scenario returned by `row.worst_case_point(x.value)`. Ties favor lower
+column indices. A row with no deviations has an empty scenario.
+For `d` nonzero deviations the LP uses one threshold and `d` slacks,
+with score `2*d + 2`. A zero budget or no deviations leaves just the
+nominal inequality with score 1.
+
+The compiler groups selected built-in budget rows across both atom types
+and different widths. Each row keeps its own budget, certificate and
+verification record. `model.budget_batches` lists the groups emitted.
+In a batch, `model.variables["machine_beta"]` and `model.variables["machine_p"]`
+are CVXPY expressions indexing packed variables. Read their `.value`
+after a solve. Use `ResidualCompiler(batch_budget=False)` for separate
+variables and individual verification.
+
+For nominal screening, include the nominal limits in `base_constraints`.
+The screen and every solve check compatible rows together, including
+deferred rows. Verification groups share the atom type, exposure count
+and integer part of the effective budget. Oracle statistics divide group
+time equally across members. Changing a CVXPY margin parameter reuses
+the model and installed cuts. To change the uncertainty data, replace
+the atom and recompile.
+
+The [product-mix benchmark](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/budget/README.md)
+compares these options with a vectorized CVXPY LP.
 
 ### Quadratic ellipsoid formulations
 

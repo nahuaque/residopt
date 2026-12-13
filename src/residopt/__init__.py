@@ -2,6 +2,7 @@
 
 from .atoms import (
     AtomDescription,
+    BudgetedLinearAtom,
     BudgetSupportAtom,
     CompiledAtom,
     EllipsoidSupportAtom,
@@ -37,6 +38,7 @@ from .diagnostics import CompilationTiming, OracleStats, SolveTiming
 
 __all__ = [
     "AtomDescription",
+    "BudgetedLinearAtom",
     "BudgetSupportAtom",
     "CalibratedSelector",
     "CertificateLabel",

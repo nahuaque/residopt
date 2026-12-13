@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Add `BudgetedLinearAtom` for one-sided coefficient uncertainty with dense
+  or sparse input vectors. Scenarios use nonzero deviation columns in sorted
+  order. Rows with no deviations return an empty scenario.
+- Batch compatible budget LPs and verification by default, including
+  `BudgetSupportAtom`. Named auxiliary values in a batch are now indexed
+  expressions. Use `ResidualCompiler(batch_budget=False)` for individual
+  variables and checks. Inspect emitted groups in `model.budget_batches`.
+- Add a [production example](examples/budgeted_production.py) and a
+  [six-solve comparison](docs/benchmark_validation/budget/README.md).
+
 ## 0.3.0 (2026-12-13)
 
 ### Upgrading from 0.2.0

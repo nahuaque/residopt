@@ -40,6 +40,7 @@ installed = importlib.metadata.version("residopt")
 if installed != sys.argv[1]:
     raise SystemExit(f"Unexpected installed version {installed}")
 runpy.run_path("examples/robust_hybrid.py", run_name="__main__")
+runpy.run_path("examples/budgeted_production.py", run_name="__main__")
 runpy.run_path("examples/repeated_spectral.py", run_name="__main__")
 PY
 done

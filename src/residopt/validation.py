@@ -51,11 +51,13 @@ def nonnegative_integer(value: Any, name: str) -> int:
     return int(value)
 
 
-def finite_array(value: Any, name: str, ndim: int) -> np.ndarray:
+def finite_array(
+    value: Any, name: str, ndim: int, *, allow_empty: bool = False
+) -> np.ndarray:
     if np.iscomplexobj(value):
         raise ValueError(f"{name} must be real")
     array = np.array(value, dtype=float, copy=True)
-    if array.ndim != ndim or any(size == 0 for size in array.shape):
+    if array.ndim != ndim or (not allow_empty and 0 in array.shape):
         kind = "vector" if ndim == 1 else "matrix"
         raise ValueError(f"{name} must be a nonempty {kind}")
     if not np.all(np.isfinite(array)):

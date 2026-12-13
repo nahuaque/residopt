@@ -10,6 +10,12 @@ from typing import Any, Callable, Iterable, NoReturn
 import cvxpy as cp
 import numpy as np
 
+from ._budget_batch import (
+    BudgetVerification,
+    budget_batch,
+    can_batch_budget,
+    verification_groups,
+)
 from .atoms import (
     AtomDescription,
     QuadraticEllipsoidAtom,
@@ -103,17 +109,32 @@ def _emit(
     plans: list[tuple[RobustAtom, AtomDescription]],
     x: cp.Variable,
     constraints: list[Any],
-    variables: dict[str, cp.Variable],
+    variables: dict[str, cp.Expression],
     *,
     batch: bool,
-) -> tuple[str, ...]:
+    batch_budget: bool,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Emit the already authorized plans into a new master or a recovery copy."""
+
+    def install(rows: list[Any], auxiliary: dict[str, cp.Expression]) -> None:
+        if variables.keys() & auxiliary.keys():
+            raise ValueError("auxiliary variable names must be unique")
+        constraints.extend(rows)
+        variables.update(auxiliary)
+
     grouped = []
+    budget_rows = []
+    group_budgets = batch_budget and sum(can_batch_budget(a) for a, _ in plans) > 1
     for atom, desc in plans:
         if batch and _can_group(atom) and desc.certificate.template == _SOCP_TEMPLATE:
             if atom._describe_quadratic(grouped=True) != desc:
                 raise ValueError("batch must match its original description")
             grouped.append(atom)
+            continue
+        if group_budgets and can_batch_budget(atom):
+            if atom.describe() != desc:
+                raise ValueError("batch must match its original description")
+            budget_rows.append(atom)
             continue
         compiled = atom.compile(x)
         if (
@@ -122,18 +143,15 @@ def _emit(
             or compiled.oracle_cost != desc.oracle_cost
         ):
             raise ValueError("compiled atom must match its original description")
-        if variables.keys() & compiled.variables.keys():
-            raise ValueError("auxiliary variable names must be unique")
-        constraints.extend(compiled.constraints)
-        variables.update(compiled.variables)
-    if not grouped:
-        return ()
-    cones, auxiliary = _spectral_batch(grouped, x)
-    if variables.keys() & auxiliary.keys():
-        raise ValueError("auxiliary variable names must be unique")
-    constraints.extend(cones)
-    variables.update(auxiliary)
-    return tuple(a.atom_id for a in grouped) if len(grouped) > 1 else ()
+        install(compiled.constraints, compiled.variables)
+    if grouped:
+        install(*_spectral_batch(grouped, x))
+    if budget_rows:
+        install(*budget_batch(budget_rows, x))
+    return (
+        tuple(a.atom_id for a in grouped) if len(grouped) > 1 else (),
+        tuple(a.atom_id for a in budget_rows),
+    )
 
 
 @dataclass
@@ -144,7 +162,7 @@ class CompiledModel:
     constraints: list[Any]
     certificates: list[ResidualCertificate]
     decisions: list[StrategyDecision]
-    variables: dict[str, cp.Variable]
+    variables: dict[str, cp.Expression]
     oracle_atoms: list[RobustAtom]
     screened_atoms: list[ScreenedAtom] = field(default_factory=list)
     atoms: tuple[RobustAtom, ...] = ()
@@ -153,6 +171,9 @@ class CompiledModel:
     _recovery_plans: tuple[AtomDescription, ...] = field(default=(), repr=False)
     _batch: bool = field(default=False, repr=False)
     spectral_batches: tuple[tuple[str, ...], ...] = ()
+    budget_batches: tuple[tuple[str, ...], ...] = ()
+    _batch_budget: bool = field(default=False, repr=False)
+    _budget_groups: tuple[BudgetVerification, ...] = field(default=(), repr=False)
     # Only scenario cuts have entries. Recovery can append permanent
     # counterparts after cuts, so the pool need not be a contiguous suffix.
     _cuts: dict[int, Scenario] = field(default_factory=dict, init=False, repr=False)
@@ -240,7 +261,14 @@ class CompiledModel:
         ]
         if not plans:
             return ()
-        group = _emit(plans, self.x, constraints, variables, batch=self._batch)
+        group, budget_group = _emit(
+            plans,
+            self.x,
+            constraints,
+            variables,
+            batch=self._batch,
+            batch_budget=self._batch_budget,
+        )
         recovered = [atom.atom_id for atom, _ in plans]
         recovered_ids = set(recovered)
         problem = cp.Problem(self.problem.objective, constraints)
@@ -264,6 +292,8 @@ class CompiledModel:
         self.variables = variables
         if group:
             self.spectral_batches += (group,)
+        if budget_group:
+            self.budget_batches += (budget_group,)
         self.certificates = certificates
         self.decisions = decisions
         self.oracle_atoms = [
@@ -403,6 +433,18 @@ class CompiledModel:
                 oracle_times[atom.atom_id] += elapsed
                 phases["oracle_seconds"] += elapsed
 
+        def evaluate_budget(group: BudgetVerification) -> dict[str, OracleResult]:
+            started = perf_counter()
+            try:
+                return group.evaluate(self.x.value, inner)
+            finally:
+                elapsed = perf_counter() - started
+                phases["oracle_seconds"] += elapsed
+                share = elapsed / len(group.atoms)
+                for member in group.atoms:
+                    calls[member.atom_id] += 1
+                    oracle_times[member.atom_id] += share
+
         for round_number in range(1, max_rounds + 1):
             checks = []
             objective = None
@@ -467,10 +509,28 @@ class CompiledModel:
             objective = float(value)
             new_cuts: list[tuple[Scenario, Any]] = []
             violated = False
+            batched = {}
+            for group in self._budget_groups:
+                if all(can_batch_budget(a) for a in group.atoms):
+                    try:
+                        batched.update(evaluate_budget(group))
+                    except (
+                        TypeError,
+                        ValueError,
+                        RuntimeError,
+                        ArithmeticError,
+                    ) as exc:
+                        fail(
+                            "oracle_error", f"budget verification: {exc}", round_number
+                        )
             for atom in self.atoms:
                 try:
                     tolerance = inner
-                    result = evaluate(atom, tolerance)
+                    result = batched.get(atom.atom_id)
+                    if result is None:
+                        result = evaluate(atom, tolerance)
+                    else:
+                        checked_result(result)
                     # Refine an ambiguous oracle result rather than using a
                     # lower bound to declare convergence.
                     for _ in range(3):
@@ -587,6 +647,7 @@ class ResidualCompiler:
         strategy_selector: StrategySelector | None = None,
         expected_resolves: int = 1,
         batch_spectral: bool = True,
+        batch_budget: bool = True,
     ) -> None:
         if acceptable_labels is None:
             acceptable_labels = (
@@ -610,6 +671,9 @@ class ResidualCompiler:
         if not isinstance(batch_spectral, bool):
             raise ValueError("batch_spectral must be a boolean")
         self.batch_spectral = batch_spectral
+        if not isinstance(batch_budget, bool):
+            raise ValueError("batch_budget must be a boolean")
+        self.batch_budget = batch_budget
         self.expected_resolves = positive_integer(
             expected_resolves, "expected_resolves"
         )
@@ -724,6 +788,7 @@ class ResidualCompiler:
         base_constraints: list[Any],
         minimize: bool,
         decisions: list[StrategyDecision],
+        budget_groups: tuple[BudgetVerification, ...],
         screened_atoms: list[ScreenedAtom] | None = None,
         screening_status: str | None = None,
     ) -> CompiledModel:
@@ -747,7 +812,14 @@ class ResidualCompiler:
                     decision.strategy, decision.reason
                 )
             )
-        group = _emit(plans, x, constraints, variables, batch=self.batch_spectral)
+        group, budget_group = _emit(
+            plans,
+            x,
+            constraints,
+            variables,
+            batch=self.batch_spectral,
+            batch_budget=self.batch_budget,
+        )
         sense = cp.Minimize(objective) if minimize else cp.Maximize(objective)
         problem = cp.Problem(sense, constraints)
         if not any(variable is x for variable in problem.variables()):
@@ -769,6 +841,9 @@ class ResidualCompiler:
             _recovery_plans=tuple(recovery_plans),
             _batch=self.batch_spectral,
             spectral_batches=(group,) if group else (),
+            budget_batches=(budget_group,) if budget_group else (),
+            _batch_budget=self.batch_budget,
+            _budget_groups=budget_groups,
         )
 
     def compile_problem(
@@ -798,6 +873,7 @@ class ResidualCompiler:
             base_constraints=list(base_constraints),
             minimize=minimize,
             decisions=decisions,
+            budget_groups=verification_groups(atom_list) if self.batch_budget else (),
         )
         model.compilation_timing = CompilationTiming(
             total_seconds=perf_counter() - started
@@ -822,6 +898,7 @@ class ResidualCompiler:
         active_tolerance = nonnegative_scalar(active_tolerance, "active_tolerance")
         robust_tolerance = positive_scalar(robust_tolerance, "robust_tolerance")
         atom_list, descriptions = self._prepare(x, atoms)
+        budget_groups = verification_groups(atom_list) if self.batch_budget else ()
         context = self._context(
             atom_list, descriptions, solver, robust_tolerance, x.size, screened=True
         )
@@ -852,6 +929,7 @@ class ResidualCompiler:
                 base_constraints=base,
                 minimize=minimize,
                 decisions=decisions,
+                budget_groups=budget_groups,
                 screening_status=nominal.status,
             )
             model.compilation_timing = CompilationTiming(
@@ -867,9 +945,15 @@ class ResidualCompiler:
                 f"nominal screen did not produce a finite optimal decision; status was {nominal.status!r}"
             )
         screening_started = perf_counter()
+        tolerance = robust_tolerance * 0.1
+        batched = {}
+        for group in budget_groups:
+            batched.update(group.evaluate(x.value, tolerance))
         residuals = [
             checked_result(
-                atom.oracle(x.value, tolerance=robust_tolerance * 0.1)
+                batched[atom.atom_id]
+                if atom.atom_id in batched
+                else atom.oracle(x.value, tolerance=tolerance)
             ).upper_bound
             for atom in atom_list
         ]
@@ -913,6 +997,7 @@ class ResidualCompiler:
             base_constraints=base,
             minimize=minimize,
             decisions=decisions,
+            budget_groups=budget_groups,
             screened_atoms=screened,
             screening_status=nominal.status,
         )

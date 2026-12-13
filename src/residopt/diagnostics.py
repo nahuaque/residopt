@@ -17,6 +17,8 @@ class CompilationTiming:
 
 @dataclass(frozen=True)
 class OracleStats:
+    """Per-atom calls and iterations, splitting shared batch time equally."""
+
     atom_id: str
     calls: int = 0
     iterations: int = 0
