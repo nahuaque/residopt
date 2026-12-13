@@ -1,0 +1,43 @@
+# Changelog
+
+## 0.2.0 (2026-12-13)
+
+### Upgrading from 0.1.0
+
+- `CompiledModel.solve()` now checks every original robust atom and the master
+  constraints before returning an objective. It can add scenario cuts and
+  retry an unbounded master with eligible exact counterparts. Catch
+  `RobustSolveError` and inspect `exc.report` when verification fails. For the
+  previous behavior, call `solve_master()`. This clears `solve_report`.
+  If you construct `CompiledModel` directly, provide the original `atoms`
+  and decision variable `x` for verification, or use `ResidualCompiler`.
+- Use `model.solve_report.robust_feasible` to check a solution.
+  `model.exact_certificates` describes the formulation and is false when
+  any atom is deferred or certified for a modified model.
+- The default compiler accepts exact and upper-envelope certificates for
+  the original model. Relaxations must name a modified `certified_model`.
+  Opt in to both its scope in `acceptable_models` and the relaxation label
+  in `acceptable_labels` to allow that rewrite.
+- Pass a real, one-dimensional CVXPY variable as `x` and use finite atom
+  data. Built-in atoms copy and freeze their inputs. Use
+  `dataclasses.replace` and recompile to change a bound. Custom atoms must
+  implement the `RobustAtom` protocol, including an oracle returning
+  `OracleResult` with finite residual bounds and a scenario.
+- `residual_value()` returns the numerical upper bound. Use
+  `atom.oracle(x_value).residual` for the value at the returned scenario.
+- SciPy is now a direct dependency. Install `residopt[benchmarks]` if you
+  need scikit-learn for the benchmark scripts. Python 3.13 remains the minimum.
+
+### Other changes
+
+- Quadratic ellipsoid oracles handle interior maxima and supply bounds for
+  numerical verification. Repeated queries reuse matrix factorizations.
+- `CutPoolPolicy` controls how many scenario cuts carry over between solves.
+  The default keeps all cuts.
+- `CalibratedSelector` can estimate the cost of first and subsequent solves
+  for repeated quadratic ellipsoid workloads with CLARABEL. The original
+  score heuristic remains the default.
+- Compilation and solve reports include timings and oracle statistics.
+  Benchmarks cover complete workloads and validation on held-out problems.
+- A [mixed-workload benchmark](docs/benchmark_validation/mixed/README.md)
+  compares six strategies on 16 problems with LP, SOCP and SDP rewrites.

@@ -7,6 +7,9 @@ The [standalone validation study](benchmark_validation/README.md) and
 frozen paper artifacts remain separate.
 The [calibrated selector study](benchmark_validation/selector/README.md)
 uses this harness to compare planning policies on repeated solves.
+The [mixed-workload study](benchmark_validation/mixed/README.md) compares
+the calibrated policy with a fixed size rule, full compilation and lazy
+cuts on new problems that combine three constraint families.
 
 ## Running the benchmark
 

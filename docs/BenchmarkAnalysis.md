@@ -12,9 +12,10 @@ preserve the original paper measurements.
 This document summarizes the July benchmark evidence for the residual
 compiler prototype. The central thesis is now sharper than a raw speedup claim:
 the compile-vs-oracle decision is instance-dependent along measurable axes:
-block size, active fraction, oracle type, amortization, and tolerance. Existing
-modeling tools do not make that decision automatically. A screened hybrid can
-make it while preserving soundness through the certificate calculus.
+block size, active fraction, oracle type, amortization, and tolerance.
+These comparisons concern whole strategies. See the [mixed-workload
+study](benchmark_validation/mixed/README.md) for per-atom choices in one
+model and the [prior-art review](PriorArtSweep.md) for related systems.
 
 The frozen CSV snapshot used by the paper is under
 `docs/benchmark_artifacts/`, with run metadata and seeds in

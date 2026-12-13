@@ -24,8 +24,9 @@ objective difference from the fully compiled reference was `2.57e-5`.
 The default compiled all eligible atoms in these cases. Screening restricts
 that set to nominally active atoms for every strategy. The selector keeps the
 default rule for linear ellipsoids and budget atoms. Small timing differences
-on identical plans reflect measurement noise. Mixed cases can combine
-compiled and deferred atoms, so their times can beat both uniform choices.
+on identical plans reflect measurement noise. The eight mixed comparisons
+come from just two base problems. The [mixed-workload study](../mixed/README.md)
+adds 16 independent problems and a size rule fitted on calibration data.
 
 For the 40 quadratic comparisons the selector chose the faster of the two
 reference strategies **34 times**, compared with **22** for the default.

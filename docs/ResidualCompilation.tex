@@ -177,11 +177,15 @@ relaxations~\citep{Lofberg2012}; ROME, RSOME, ROmodel, ROC++, and
 JuMP/JuMPeR-style tools implement variants of the pipeline ``recognize an
 uncertainty set, derive a tractable counterpart, send a finite model to a
 solver''~\citep{GohSim2011,ChenSimXiong2020,WiebeMisener2021,VayanosJinElissaios2020,DunningHuchetteLubin2017}.
-ROmodel is particularly close because it exposes both reformulation and
-cutting-plane solvers inside a modeling system~\citep{WiebeMisener2021}. The
-certificate calculus in \Cref{sec:certificates} is a typing discipline for such
-libraries: each emitted counterpart is tagged as exact, conservative, or
-relaxed, and those tags are preserved when compiled and oracle atoms are mixed.
+ROmodel exposes both reformulation and cutting-plane solvers inside a modeling
+system~\citep{WiebeMisener2021}. JuMPeR allows constraint-specific oracles
+to reformulate constraints before solving and to add cuts to the same master
+after a solve~\citep{JuMPeROracles}. \citet{BertsimasDunningLubin2014}
+compare performance across problem classes and run the two whole-problem
+methods in parallel. Our question concerns the choice for each atom in one
+master. The certificate calculus in \Cref{sec:certificates} records the
+scope and guarantee of a candidate rewrite. A cost rule chooses among
+admissible ways of enforcing the constraint.
 
 Optimization modeling already has a compiler tradition. Disciplined convex
 programming automated recognition and conic rewriting
@@ -206,9 +210,9 @@ absent or too expensive. Cutting-set methods with pessimizing
 oracles~\citep{MutapcicBoyd2009}, online-learning approaches
 \citep{BenTalHazanKorenMannor2014}, column-and-constraint generation
 \citep{ZengZhao2013,TsangShehadehCurtis2022}, and Frank--Wolfe oracle methods
-\citep{BesanconKurtz2024} motivate the hybrid tested in
-\Cref{sec:prototype-methodology}: compile cheap certified residuals and expose
-only the remaining atoms to oracle calls.
+\citep{BesanconKurtz2024} motivate the hybrid in
+\Cref{sec:prototype-methodology}. Deferred atoms supply cuts. The final
+numerical check calls the oracles for every original atom.
 
 On the enriched-categorical side, the completed min-plus base is rooted in
 Lawvere's metric enrichment~\citep{Lawvere1973}. The use of
@@ -1218,16 +1222,19 @@ I_{\mathrm{conic}},\qquad I_{\mathrm{env}},\qquad I_{\mathrm{oracle}},
 \]
 where $I_{\mathrm{conic}}$ contains exact conic residuals selected by the cost
 model, $I_{\mathrm{env}}$ contains conservative upper envelopes, and
-$I_{\mathrm{oracle}}$ contains atoms left to pessimizing oracles. The current
-API returns this partition and the associated certificate metadata. A complete
-master--oracle solve for that partition uses the following loop:
+$I_{\mathrm{oracle}}$ contains atoms left to pessimizing oracles. The
+compiler returns this partition and the associated certificate metadata.
+For original-model exact and conservative rewrites, the public solver
+implements the following loop.
 \begin{enumerate}[leftmargin=*, itemsep=0.35ex]
 \item Solve the current master problem to obtain $x^k$.
-\item For each $i\in I_{\mathrm{oracle}}$, call a pessimizing oracle to estimate
+\item For each original atom $i$, obtain numerical bounds on
 $R_i(x^k)=\sup_{b\in U_i}\phi_i(x^k,b)$.
-\item If all oracle residuals are below tolerance, return $x^k$ with the
-compiled certificates and oracle certificates.
-\item Otherwise add violated cuts or scenarios and re-solve the master.
+\item If all upper bounds and master constraint violations are within
+tolerance, record verification and return the objective at $x^k$.
+\item For violations witnessed by scenarios of deferred atoms, add cuts
+and re-solve the master. If verification fails or the iteration budget
+is exhausted, report failure.
 \end{enumerate}
 
 \begin{proposition}[Hybrid certificate soundness]
@@ -1265,12 +1272,12 @@ and warm-cut behavior separately from solver-core time.
 \subsection{Empirical methodology}
 \label{subsec:empirical-methodology}
 
-The prototype tests the cost-model thesis directly. It implements exact LP,
-SOCP, and SDP residual templates in CVXPY, cutting-plane baselines with
-pessimizing oracles, a nominal-screened selector, and a decision-rule validator.
-The full outer cutting-plane loop for oracle-managed atoms is not yet
-implemented. The benchmarks target regime boundaries rather than cherry-picked
-wins.
+The July 2026 prototype implemented exact LP, SOCP and SDP residual
+templates in CVXPY, standalone cutting-plane baselines, nominal screening
+and a decision-rule validator. Its compiler returned deferred atoms for
+the caller to manage. Version 0.2.0 implements the verified master--oracle
+loop in \Cref{subsec:hybrid-algorithm}. We separate the July measurements
+of whole-problem strategies from the subsequent mixed-model experiment.
 
 The exact CSV snapshot behind \Cref{tab:benchmark-findings} is included with
 the repository as a benchmark artifact directory under \texttt{docs/}. The
@@ -1299,12 +1306,12 @@ construction, and candidate cut policy. It does not use measured compiled
 runtime, oracle calls, oracle iterations, inner tolerance outcomes, or post-hoc
 baseline counters.
 
-\subsection{Current benchmark findings}
+\subsection{July benchmark findings}
 \label{subsec:benchmark-findings}
 
-The current benchmark evidence is prototype-scale but exercises the core claim:
-compile-versus-oracle decisions are instance dependent along measurable axes,
-and a screened hybrid can make them without abandoning certificate discipline.
+The July comparisons measure how the relative costs of two whole-problem
+strategies vary with the instance. They leave the benefit of mixing
+strategies within a problem open.
 Throughout the table,
 \[
 \mathrm{CoreRatio}:=\frac{T_{\mathrm{oracle,core}}}
@@ -1367,7 +1374,7 @@ The cost model is executable and partially predictive, not just prose. \\
 \par\medskip
 \begin{minipage}{0.97\linewidth}
 \small
-\textbf{Table~\thetable:} Current prototype benchmark findings. The numbers are
+\textbf{Table~\thetable:} July 2026 prototype benchmark findings. The numbers are
 local CLARABEL/CVXPY timings on synthetic diagnostic instances and should be
 read as regime evidence rather than hardware-independent performance claims.
 The frozen CSV snapshot and seeds are in the repository benchmark artifact
@@ -1375,20 +1382,28 @@ directory.
 \end{minipage}
 \end{center}
 
-The strongest empirical message is negative as well as positive. Exact
-compilation removes a numerical, tolerance-coupled oracle layer, but can lose
-when it emits structure the oracle method never needs. The repaired quadratic
-grid and low-activity large SOCP case are therefore evidence for the cost model,
-not failures of the thesis. The current API implements screening and
-certificate selection: solve the nominal problem, pessimize once to estimate
-activity, compile near-active atoms that pass the cost rule, and return the rest
-as oracle-managed atoms with metadata for an outer cutting-plane loop. It does
-not yet solve that loop end to end.
+The decision-rule counts, 43/49 solver-core winners and 40/49 wall-time
+winners, describe a suite-level split. Some suites share base problems.
+The July timings also omitted some cut setup. Subsequent validation groups
+variants of a base problem together and charges complete workload time.
 
-The decision-rule counts, 43/49 solver-core winners and 40/49 wall-time winners,
-are descriptive rather than inferential. They show that the cost model is
-executable and nontrivially predictive on the current synthetic suite, not that
-it generalizes across robust-optimization domains.
+\subsection{Mixed models in version 0.2.0}
+
+We tested 16 new synthetic problems, each with four budget, four linear
+ellipsoid and four quadratic ellipsoid constraints. Each strategy ran six
+times with rotated execution order. Timings include model construction,
+optional screening, all parameter updates and numerical verification.
+All 4,032 solves met the robust tolerance of $10^{-5}$.
+
+Summing median workload times across problems gave 7.031 seconds for
+full compilation and 1.269 for lazy cuts. Without screening, a fixed
+size rule fitted on separate calibration problems took 1.588 seconds
+and the calibrated selector took 0.954. With screening, the corresponding
+times were 1.146 and 1.005 seconds. The screened selector beat both pure
+strategies on 10 of 16 problems, yet took 4.32 times as long as lazy cuts
+on its worst miss. All rewrites were exact, so these timings cannot isolate
+the effect of certificate restrictions. The repository provides the
+\href{https://github.com/nahuaque/residopt/tree/v0.2.0/docs/benchmark_validation/mixed}{protocol, results and reproduction commands}.
 
 Several limitations remain. The timings use CLARABEL through CVXPY, so solver
 choice and canonicalization overhead are material. The screen can be

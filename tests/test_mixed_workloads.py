@@ -1,0 +1,67 @@
+"""Reproduce the mixed workload study and check failure handling."""
+
+import csv
+from pathlib import Path
+
+import pytest
+
+from benchmarks import mixed_workloads as mixed
+
+
+def test_published_mixed_workloads():
+    training = mixed.saved("calibration")
+    assert mixed.size_limit(training) == 14
+    seen = {r["base_problem_id"] for r in training + mixed.saved("holdout")}
+    path = Path(__file__).resolve().parents[1] / "docs/benchmark_validation/mixed"
+    with (path / "summary.csv").open() as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 16
+    for (case, size), row in zip(mixed.cases(), rows, strict=True):
+        # Compare recorded hashes together. Rebuilding the matrices with a
+        # different BLAS can change their least significant bits.
+        assert row["base_problem_id"] and row["base_problem_id"] not in seen
+        seen.add(row["base_problem_id"])
+        assert int(row["seed"]) == case.seed
+        assert int(row["d"]) == case.d and int(row["solves"]) == size
+        assert int(row["verified_solves"]) == 36 * size
+        assert float(row["max_upper_bound"]) <= mixed.TOLERANCE
+        assert float(row["max_objective_gap"]) <= 10 * mixed.TOLERANCE
+        assert int(row["size_compiled"]) == (12 if case.d <= 14 else 8)
+    assert sum(int(r["verified_solves"]) for r in rows) == 4032
+    totals = [sum(float(r[name]) for r in rows) for name in mixed.strategies(14)]
+    assert totals == pytest.approx(
+        [7.031, 1.269, 1.588, 0.954, 1.146, 1.005], abs=0.0005
+    )
+    assert (
+        sum(
+            float(r["screen_selected"]) < min(float(r["full"]), float(r["lazy"]))
+            for r in rows
+        )
+        == 10
+    )
+    assert max(
+        float(r["screen_selected"]) / float(r["lazy"]) for r in rows
+    ) == pytest.approx(4.32, abs=0.005)
+
+
+def test_rotations_require_complete_verified_trials():
+    case = mixed.bench.Case("tiny", "mixed", 2, 4, 3, 2401)
+    specs, targets = mixed.bench.instance_data(case, 2)
+    arms = mixed.strategies(0)
+    trials = mixed.measure(case, specs, targets, arms)
+
+    def summarize(runs):
+        return mixed.summarize(
+            case, 2, mixed.study.problem_id(specs, targets), arms, runs
+        )
+
+    result = summarize(trials)
+    assert result["verified_solves"] == 72
+    assert result["size_compiled"] == 0
+    assert result["full_compiled"] == 3
+    with pytest.raises(ValueError, match="rotation"):
+        summarize(trials[:-1])
+    with pytest.raises(ValueError, match="divergent"):
+        summarize([*trials[:-1], dict(trials[-1], max_objective_gap=1)])
+    with pytest.raises(ValueError, match="unverified"):
+        summarize([*trials[:-1], dict(trials[-1], verified=False)])

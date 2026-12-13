@@ -1,29 +1,59 @@
 residopt
 ========
 
-First-cut research prototype for residual compilation of robust optimization
-atoms into solver-facing CVXPY models.
+`residopt` is a research compiler for robust optimization in CVXPY. For
+each uncertain constraint (an *atom*), it records **what a proposed rewrite
+guarantees** and decides **how to enforce the constraint**. A certificate
+identifies the model and the guarantee. A cost rule chooses between an
+eligible conic rewrite and an oracle that adds cuts for violating scenarios.
+Both methods can run in the same model.
 
-Paper: [Residual Compilation (Zenodo PDF)](https://zenodo.org/records/21197063/files/ResidualCompilation.pdf?download=1)
+`model.solve()` checks the resulting decision against every original atom
+and the master constraints before returning an objective. This numerical
+feasibility check is separate from the rewrite certificate.
 
-What this is
-------------
+[Archived paper (Zenodo PDF)](https://zenodo.org/records/21197063/files/ResidualCompilation.pdf?download=1)
+· [Updated manuscript](https://github.com/nahuaque/residopt/blob/main/docs/ResidualCompilation.tex)
+· [Source and examples](https://github.com/nahuaque/residopt)
+· [Upgrading from 0.1.0](https://github.com/nahuaque/residopt/blob/main/CHANGELOG.md#upgrading-from-010)
 
-Robust optimization is about making decisions that still work when inputs are
-uncertain. `residopt` is a prototype compiler for those models: it recognizes
-common uncertainty constraints and turns them into solver-ready convex
-constraints when that is worthwhile, or leaves them behind a checking oracle
-when direct compilation would be too expensive.
+Installation and first solve
+----------------------------
 
-The novelty is the decision layer. Existing tools often either reformulate a
-known robust constraint or solve it with an oracle; `residopt` treats that
-choice as something the compiler can reason about per constraint, with explicit
-certificates and benchmark-derived cost signals. The underlying theory comes
-from seeing these uncertainty rewrites as residual operations, but the practical
-goal is simple: preserve correctness while choosing the faster strategy for the
-instance at hand.
+Use a virtual environment with Python 3.13 or 3.14, the versions tested
+for this release. Newer Python versions may require building
+[CVXPY](https://pypi.org/project/cvxpy/#files) from source.
 
-Implemented templates:
+```bash
+python -m pip install "residopt>=0.2.0"
+```
+
+Choose the value of `x` closest to 2 subject to `b * x <= 1` for every
+`b` in the interval `[-1, 1]`. The robust constraint is equivalent to
+`abs(x) <= 1`, so the best feasible value is 1.
+
+```python
+import cvxpy as cp
+from residopt import EllipsoidSupportAtom, ResidualCompiler
+
+x = cp.Variable(1)
+bound = EllipsoidSupportAtom(
+    atom_id="limit", C=[[1.0]], rho=1.0, S=[[1.0]], s0=[0.0], g=[0.0], h=1.0
+)
+model = ResidualCompiler().compile_problem(
+    objective=cp.sum_squares(x - 2), x=x, atoms=[bound]
+)
+value = model.solve(solver="CLARABEL")
+print(x.value[0], model.solve_report.robust_feasible)  # approximately 1.0, True
+```
+
+The `uv run` commands below assume a source checkout. The wheel contains the
+library. The source distribution also includes examples and benchmark scripts.
+Install `residopt[benchmarks]` for the extra benchmark dependencies when using
+pip. The default `uv` development environment already includes them.
+
+Supported constraints and strategies
+------------------------------------
 
 - Ellipsoidal linear support constraints as exact SOCP certificates.
 - Budget-uncertainty support constraints as exact LP certificates.
@@ -32,8 +62,8 @@ Implemented templates:
 - A simple compile-or-oracle cost rule for partial compilation.
 - An opt-in [calibrated selector](#calibrated-selector-for-repeated-solves)
   for repeated quadratic ellipsoid solves with CLARABEL.
-- A screened hybrid compiler path that solves the nominal problem, compiles
-  near-active atoms, and manages the rest with scenario cuts.
+- Optional screening that solves the nominal problem, considers near-active
+  atoms for compilation, and defers the others to their oracles.
 - A shared solve loop with independent final verification of every atom,
   including general quadratic ellipsoids and concave interior maxima.
 
@@ -85,9 +115,11 @@ variable and its declared domain so a feasibility solve obtains a fresh value.
 verification report. The standalone ellipsoid/quadratic benchmarks use this
 method and time a separate feasibility check within each arm. The public benchmark
 measures `solve()` with verification included.
-`exact_certificates` describes an entirely compiled exact formulation
-of the original model; it is false for a model with deferred atoms and is separate
-from numerical verification.
+An atom with `certificate.label == "exact"` has an exact rewrite available.
+Check `certificate.strategy` to see whether the compiler emitted it.
+`model.exact_certificates` is true only for an entirely compiled exact
+formulation of the original model. It can be false even when
+`model.solve_report.robust_feasible` is true.
 
 ### Managing cuts across repeated solves
 
@@ -219,9 +251,26 @@ The measured profile covers CLARABEL at robust tolerance `1e-5` or `1e-6`,
 4–24. When screened, at least 25% of atoms must be active. Unsupported inputs,
 including an unspecified solver, use the score heuristic. Inactive atoms
 stay deferred. Decisions without a calibrated estimate have
-`workload_estimate=None`. See the [held-out comparison and limitations](docs/benchmark_validation/selector/README.md).
+`workload_estimate=None`. See the [held-out comparison and limitations](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/selector/README.md).
 
-Run the Section 7-style robust conic regression example:
+### Evidence for mixed models
+
+The [mixed-workload benchmark](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/mixed/README.md)
+compares six strategies on 16 unseen synthetic problems, each with LP, SOCP
+and SDP rewrites available. With screening enabled, the calibrated selector
+reduced the sum of median workload times by 12% against a screened size
+rule. It beat both full compilation and lazy cuts on 10 of 16 problems,
+but took 4.32 times as long as lazy cuts on its worst miss. These results
+are specific to the workloads and solver tested. Calibration remains opt-in.
+
+```bash
+uv run python benchmarks/mixed_workloads.py --output tmp/benchmarks/mixed
+```
+
+Examples and tests
+------------------
+
+Run the robust conic regression example from the paper.
 
 ```bash
 uv run python examples/robust_regression.py
@@ -270,9 +319,9 @@ uv run python benchmarks/hybrid_solver.py --suite all --repeat 3 --workload-size
 The benchmark includes cold preparation, screening, repeated parameter updates,
 recovery, and final verification. It retains failed trials in JSON, records
 source/package provenance, and reports objective and solution gaps against full
-compilation. See [the public solver benchmark notes](docs/HybridBenchmark.md)
+compilation. See [the public solver benchmark notes](https://github.com/nahuaque/residopt/blob/main/docs/HybridBenchmark.md)
 for methodology and the measured cache comparison. Use
-[`--compare-cut-pools`](docs/HybridBenchmark.md#comparing-cut-retention)
+[`--compare-cut-pools`](https://github.com/nahuaque/residopt/blob/main/docs/HybridBenchmark.md#comparing-cut-retention)
 to measure the cost of retaining all, one per atom, or zero cuts between solves.
 
 Run the ellipsoid support benchmark:
@@ -287,7 +336,7 @@ solver calls and final verification. `comp_solve` and `cut_solve` time CVXPY
 solve calls. `comp_core` and `cut_core` are solver-reported times. `core_up`
 compares solver time plus oracle time on each side. The amortization CSVs
 separate the first cold solve from later warm solves. See the
-[timing protocol and validation results](docs/benchmark_validation/README.md).
+[timing protocol and validation results](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/README.md).
 
 To generate the controlled uplift-vs-active-fraction sweep:
 
@@ -383,7 +432,7 @@ To test it on ten separate workloads and save one choice per workload, run
 uv run python benchmarks/decision_rule.py docs/benchmark_validation/*.csv docs/benchmark_validation/workloads/calibration.csv --feature-set workload --holdout docs/benchmark_validation/workloads/holdout.csv --workload-out tmp/benchmarks/workload_choices.csv
 ```
 
-The [wall-time predictor study](docs/benchmark_validation/workloads/README.md)
+The [wall-time predictor study](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/workloads/README.md)
 compares excess time and accuracy with the original model and shows how to
 choose a strategy using only pre-solve inputs. This experimental predictor
 leaves the production compiler policy unchanged.
@@ -394,22 +443,28 @@ Reserve `--feature-set leaky` for post-solve diagnostics.
 
 Validation requires explicit final-feasibility rates for both strategies and
 a measured nominal screening fraction. Legacy summaries without those fields
-are excluded with a warning. Generate fresh summaries with the current scripts;
-the frozen paper artifacts retain their original schema and results. Installed
-package users can install `residopt[benchmarks]` to obtain scikit-learn for the
-decision-rule validator; it is included in the repository's dev group.
+are excluded with a warning. Generate fresh summaries with the current scripts.
+The frozen paper artifacts retain their original schema and results.
 
-See [the December validation study](docs/benchmark_validation/README.md)
-for current results and [the historical analysis](docs/BenchmarkAnalysis.md)
+See [the December validation study](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/README.md)
+for current results and [the historical analysis](https://github.com/nahuaque/residopt/blob/main/docs/BenchmarkAnalysis.md)
 for the July measurements. The frozen CSV snapshot behind the paper's benchmark
-table is in `docs/benchmark_artifacts/`. See `docs/PriorArtSweep.md` for the
-working map of nearby robust-optimization modeling, compiler, and oracle-method
-prior art.
+table is in [the benchmark archive](https://github.com/nahuaque/residopt/tree/main/docs/benchmark_artifacts).
 
-The prototype is intentionally small. It exposes the core research loop from
-the Residual Compilation paper: match robust atoms, emit deterministic conic
-constraints with a certificate, and keep enough cost metadata to decide when an
-atom should stay behind a pessimizing oracle instead of being compiled.
+Research context
+----------------
+
+[JuMPeR](https://jumper.readthedocs.io/en/latest/jumper.html#oracles)
+already lets constraint-specific oracles reformulate constraints and add
+cuts in a shared master. [ROmodel](https://arxiv.org/abs/2105.08598)
+provides solvers for both approaches.
+[Bertsimas, Dunning and Lubin](https://optimization-online.org/2014/04/4336/)
+studied how performance varies by instance and ran the two methods in
+parallel. The contribution explored here is the combination of explicit
+rewrite guarantees and cost-based decisions for individual atoms.
+The [prior-art review](https://github.com/nahuaque/residopt/blob/main/docs/PriorArtSweep.md)
+explains how the paper uses enriched residuation to organize and compose
+those guarantees.
 
 License
 -------
