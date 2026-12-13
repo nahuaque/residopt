@@ -16,13 +16,17 @@ class BudgetPromotionPolicy:
 
     The threshold includes the current violation. Earlier installed cuts
     count even after pruning. The batch limit is per compiled model, across
-    all solves. Use None for unlimited batches.
+    all solves. Use None for unlimited batches. With persistent_highs,
+    incremental_highs enables in-place insertion of eligible LP blocks.
     """
 
     after_violations: int = 2
     max_batches: int | None = 1
+    incremental_highs: bool = False
 
     def __post_init__(self) -> None:
+        if not isinstance(self.incremental_highs, bool):
+            raise ValueError("incremental_highs must be a boolean")
         threshold = positive_integer(self.after_violations, "after_violations")
         if threshold < 2:
             raise ValueError("after_violations must be at least 2")
@@ -38,7 +42,9 @@ class CostAwarePromotionPolicy(BudgetPromotionPolicy):
     """Require estimated savings over future solves to pay for promotion.
 
     All rates are in seconds. By default the model measures the shared
-    rebuild cost locally. The per-auxiliary rates are tunable heuristics
+    cost of solving a revised master locally. With incremental_highs,
+    rebuild_seconds also applies to an in-place update.
+    The per-auxiliary rates are tunable heuristics
     for emitting the counterpart and carrying it in subsequent solves.
     Set estimate_recurrence=False to extrapolate elapsed time directly.
     """

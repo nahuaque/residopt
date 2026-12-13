@@ -48,7 +48,8 @@ class PromotionHistory:
         self._current.clear()
 
     def observe_master(self, backend: str, seconds: float, *, rebuilt: bool) -> None:
-        # A cold master is a conservative proxy until we observe a rebuild.
+        # The public LP changes on promotion even if HiGHS updates in place.
+        # Use the cold master until we time a solve of the revised master.
         # Switching backends invalidates the prices, not the workload horizon.
         if self._backend != backend:
             self._backend = backend
@@ -120,6 +121,11 @@ class PromotionHistory:
             e for e in estimates if e.avoided_seconds > e.expansion_seconds
         )
         selected = ()
+        shared = (
+            "shared master update"
+            if policy.incremental_highs and self._backend == "persistent_highs"
+            else "shared rebuild"
+        )
         if not remaining:
             reason = "no remaining solves"
         elif not worthwhile:
@@ -127,9 +133,9 @@ class PromotionHistory:
         elif (
             fsum(e.avoided_seconds - e.expansion_seconds for e in worthwhile) <= rebuild
         ):
-            reason = "savings do not cover the shared rebuild"
+            reason = f"savings do not cover the {shared}"
         else:
-            reason = "savings exceed LP expansion and the shared rebuild"
+            reason = f"savings exceed LP expansion and the {shared}"
             selected = tuple(e.atom_id for e in worthwhile)
         return PromotionDecision(
             solve_number, round_number, remaining, estimates, rebuild, selected, reason

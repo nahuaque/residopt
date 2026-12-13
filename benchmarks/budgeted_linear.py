@@ -105,7 +105,11 @@ def trial(
     track_promotion=False,
     track_cost=False,
     trace=None,
+    incremental_highs=False,
+    track_native=False,
 ):
+    if (incremental_highs or track_native) and backend != "persistent_highs":
+        raise ValueError("native promotion measurements require persistent_highs")
     track_cost = track_cost or arm in ("cost_aware", "recurrence", "frozen")
     track_promotion = (
         track_promotion or track_cost or arm in ("adaptive", "unlimited", "selector")
@@ -151,12 +155,17 @@ def trial(
             ]
         policy = None
         if arm == "adaptive":
-            policy = BudgetPromotionPolicy()
+            policy = BudgetPromotionPolicy(incremental_highs=incremental_highs)
         elif arm in ("unlimited", "frozen"):
-            policy = BudgetPromotionPolicy(max_batches=None)
+            policy = BudgetPromotionPolicy(
+                max_batches=None, incremental_highs=incremental_highs
+            )
         elif arm in ("cost_aware", "recurrence"):
             # Keep --cost-aware on the original elapsed-time rule.
-            policy = CostAwarePromotionPolicy(estimate_recurrence=arm == "recurrence")
+            policy = CostAwarePromotionPolicy(
+                estimate_recurrence=arm == "recurrence",
+                incremental_highs=incremental_highs,
+            )
         compiler = ResidualCompiler(
             batch_budget=arm in COST_ARMS or arm in ("selector", "recurrence"),
             max_cone_score=0 if arm == "cuts" else None,
@@ -198,6 +207,9 @@ def trial(
     cuts = rounds = builds = reuses = 0
     promotions = batches = retired = 0
     later_promoted = later_batches = decisions = candidates = 0
+    edits = preserved = repaired = columns = 0
+    first_promotions = ""
+    master_seconds = promotion_seconds = 0.0
     worst = -np.inf
     for price in updates:
         margin.value = price
@@ -230,6 +242,30 @@ def trial(
             if report.highs is not None:
                 builds += report.highs.builds
                 reuses += report.highs.reuses
+                if track_native or incremental_highs:
+                    if not objectives:
+                        first_promotions = " ".join(
+                            f"{p.atom_id}@{p.round_number}" for p in report.promotions
+                        )
+                    stats = report.highs
+                    edits += stats.promotion_updates
+                    preserved += stats.bases_preserved
+                    repaired += stats.bases_repaired
+                    columns += stats.promotion_columns
+                    master_seconds += report.timing.master_solve_seconds
+                    promotion_seconds += report.timing.promotion_seconds
+                    if incremental_highs:
+                        expected = sum(
+                            atoms[int(p.atom_id)].uncertainty_dimension + 1
+                            for p in report.promotions
+                        )
+                        if (
+                            stats.promotion_rows != expected
+                            or stats.promotion_columns != expected
+                            or stats.cuts_deleted != report.cuts_retired
+                            or stats.cuts_appended != report.cuts_added
+                        ):
+                            raise RuntimeError("incorrect native budget edit")
             if track_cost:
                 if objectives:
                     later_promoted += len(report.promotions)
@@ -286,8 +322,22 @@ def trial(
         total_seconds=perf_counter() - start,
     )
     if backend == "persistent_highs":
-        if builds != 1 + batches or builds + reuses != rounds:
+        if (
+            edits != (batches if incremental_highs else 0)
+            or builds != 1 + batches - edits
+            or builds + reuses != rounds
+        ):
             raise RuntimeError(f"unexpected persistent LP build count for {arm}")
+    if track_native:
+        result.update(
+            first_promotions=first_promotions,
+            promotion_updates=edits,
+            columns_added=columns,
+            bases_preserved=preserved,
+            bases_repaired=repaired,
+            master_seconds=master_seconds,
+            promotion_seconds=promotion_seconds,
+        )
     if track_promotion:
         result.update(
             promoted=promotions,

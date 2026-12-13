@@ -457,8 +457,13 @@ def test_score_cap_defers_large_atom_but_does_not_block_other_promotions():
 
 
 @pytest.mark.parametrize("seed", range(6))
-@pytest.mark.parametrize("backend", ["persistent_highs", "cvxpy"])
-def test_signed_budget_sequences_agree_with_full_lp_under_pruning(seed, backend):
+@pytest.mark.parametrize(
+    "backend,insert",
+    [("persistent_highs", False), ("cvxpy", False), ("persistent_highs", True)],
+)
+def test_signed_budget_sequences_agree_with_full_lp_under_pruning(
+    seed, backend, insert
+):
     rng = np.random.default_rng(seed)
     n = 7
     a = rng.uniform(-1, 1, (9, n))
@@ -474,10 +479,12 @@ def test_signed_budget_sequences_agree_with_full_lp_under_pruning(seed, backend)
         x=x, objective=price @ x, atoms=atoms, base_constraints=[x >= -1, x <= 1]
     )
     ref = ResidualCompiler(batch_budget=False).compile_problem(**opts)
-    policy = BudgetPromotionPolicy(after_violations=3, max_batches=None)
+    policy = BudgetPromotionPolicy(
+        after_violations=3, max_batches=None, incremental_highs=insert
+    )
     m = ResidualCompiler(budget_promotion=policy).compile_problem(**opts)
     promoted = set()
-    for _ in range(5):
+    for step in range(5):
         price.value = rng.normal(size=n)
         expected = ref.solve(solver="HIGHS", robust_tolerance=1e-6)
         actual = m.solve(
@@ -489,6 +496,11 @@ def test_signed_budget_sequences_agree_with_full_lp_under_pruning(seed, backend)
         assert actual == pytest.approx(expected, abs=1e-6)
         report = m.solve_report
         assert report.robust_feasible
+        if insert:
+            assert report.highs.builds == int(step == 0)
+            assert report.highs.promotion_updates == len(
+                {p.round_number for p in report.promotions}
+            )
         assert len(report.checks) == len(atoms)
         assert not promoted.intersection(report.promoted_atoms)
         assert all(p.violations == 3 for p in report.promotions)

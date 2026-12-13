@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass
 
 import cvxpy as cp
 import numpy as np
@@ -31,10 +32,8 @@ def can_promote_budget(atom: RobustAtom) -> bool:
     return atom.Gamma > 0
 
 
-def budget_batch(
-    atoms: list[BudgetAtom], x: cp.Variable
-) -> tuple[list[cp.Constraint], dict[str, cp.Expression]]:
-    """One block of dual inequalities and one independent limit per row."""
+def _coefficients(atoms: list[BudgetAtom]):
+    """Signed data shared by the public LP and incremental native blocks."""
     limits, rhs, slopes, offsets, budgets, sizes = [], [], [], [], [], []
     for atom in atoms:
         d = atom.uncertainty_dimension
@@ -55,15 +54,38 @@ def budget_batch(
             budgets.append(atom.Gamma)
         sizes.append(d)
 
-    limit = sparse.vstack(limits, format="csr") @ x + np.array(rhs)
+    return (
+        sparse.vstack(limits, format="csr"),
+        np.array(rhs),
+        slopes,
+        offsets,
+        budgets,
+        sizes,
+    )
+
+
+def _sums(sizes: list[int]) -> sparse.csr_matrix:
+    n = sum(sizes)
+    return sparse.csr_matrix(
+        (np.ones(n), np.arange(n), np.cumsum([0, *sizes])), shape=(len(sizes), n)
+    )
+
+
+def budget_batch(
+    atoms: list[BudgetAtom],
+    x: cp.Variable,
+    *,
+    extensions: list[BudgetExtension] | None = None,
+) -> tuple[list[cp.Constraint], dict[str, cp.Expression]]:
+    """One block of dual inequalities and one independent limit per row."""
+    limits, rhs, slopes, offsets, budgets, sizes = _coefficients(atoms)
+    limit = limits @ x + rhs
     if not budgets:
         return [limit >= 0], {}
     # Each slack belongs to exactly one row. Skip deterministic rows when
     # mapping that row's multiplier to its slacks and its right hand side.
     n = sum(sizes)
-    sums = sparse.csr_matrix(
-        (np.ones(n), np.arange(n), np.cumsum([0, *sizes])), shape=(len(atoms), n)
-    )
+    sums = _sums(sizes)
     active = np.flatnonzero(sizes)
     scatter = sparse.csr_matrix(
         (np.ones(len(active)), (active, np.arange(len(active)))),
@@ -78,11 +100,65 @@ def budget_batch(
         name = atoms[i].atom_id
         auxiliary[f"{name}_beta"] = beta[j]
         auxiliary[f"{name}_p"] = p[sums.indptr[i] : sums.indptr[i + 1]]
-    exposures = sparse.vstack(slopes, format="csr") @ x + np.concatenate(offsets)
-    return [
+    slopes = sparse.vstack(slopes, format="csr")
+    offsets = np.concatenate(offsets)
+    exposures = slopes @ x + offsets
+    rows = [
         sums.T @ (scatter @ beta) + p >= exposures,
         scatter @ cp.multiply(budgets, beta) + sums @ p <= limit,
-    ], auxiliary
+    ]
+    if extensions is not None:
+        extensions.append(
+            BudgetExtension.create(
+                beta, p, rows, limits, rhs, slopes, offsets, budgets, sums
+            )
+        )
+    return rows, auxiliary
+
+
+@dataclass(frozen=True)
+class BudgetExtension:
+    """LP rows in local [x, beta, p] order, with their CVXPY destinations."""
+
+    variables: tuple[cp.Variable, cp.Variable]
+    constraints: tuple[cp.Constraint, cp.Constraint]
+    matrix: sparse.csr_matrix
+    rhs: np.ndarray
+
+    @classmethod
+    def individual(cls, atom: BudgetAtom, constraints, variables) -> BudgetExtension:
+        limits, rhs, slopes, offsets, budgets, sizes = _coefficients([atom])
+        return cls.create(
+            variables[f"{atom.atom_id}_beta"],
+            variables[f"{atom.atom_id}_p"],
+            constraints,
+            limits,
+            rhs,
+            slopes[0],
+            offsets[0],
+            budgets,
+            _sums(sizes),
+        )
+
+    @classmethod
+    def create(cls, beta, p, constraints, limits, rhs, slopes, offsets, budgets, sums):
+        # Every promoted row has positive width and budget. The scatter
+        # matrix used in the public batched formulation is the identity.
+        exposure, limit = constraints
+        m, n = sums.shape
+        if (beta.size, p.size, exposure.size, limit.size) != (m, n, n, m):
+            raise ValueError("unexpected budget LP dimensions")
+        matrix = sparse.bmat(
+            [
+                [slopes, -sums.T, -sparse.eye(n)],
+                [-limits, sparse.diags(budgets), sums],
+            ],
+            format="csr",
+        )
+        matrix.eliminate_zeros()
+        return cls(
+            (beta, p), (exposure, limit), matrix, np.concatenate((-offsets, rhs))
+        )
 
 
 class BudgetVerification:

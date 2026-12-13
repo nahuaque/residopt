@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add opt-in `incremental_highs=True` to both budget promotion policies.
+  Persistent HiGHS can retire cuts, insert permanent LP rows and auxiliary
+  columns, and reuse or repair the simplex basis. Inspect native edits and
+  basis counts in `solve_report.highs`. See the [paired comparison](docs/benchmark_validation/budget/README.md#incremental-highs-promotion).
 - Estimate repeat cuts per row across verified solves in the opt-in
   `CostAwarePromotionPolicy`. Set `estimate_recurrence=False` for the
   original elapsed-time rule. See the [mixed-width tests](docs/benchmark_validation/budget/README.md#estimating-repeat-cuts).

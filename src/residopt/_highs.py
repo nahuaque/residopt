@@ -1,12 +1,12 @@
 """Persistent HiGHS workspace for continuous LP masters.
 
-CVXPY owns the permanent formulation and its inverse map. Native budget cuts
-follow those rows in pool order, regardless of their positions in the public
-CVXPY problem (recovery can put permanent constraints after cuts).
+CVXPY owns the initial formulation and its inverse map. Native budget cuts
+and promoted LP blocks can be interleaved after those rows.
 """
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import dataclass, replace
 from math import isfinite
 from typing import Any
@@ -16,6 +16,7 @@ import highspy as hp
 import numpy as np
 from scipy import sparse
 
+from ._budget_batch import BudgetExtension
 from .cut_pool import Scenario
 from .diagnostics import HighsStats
 
@@ -137,6 +138,49 @@ def _add_rows(
     _check(status, "addRows")
 
 
+@dataclass
+class _Installed:
+    # Keep only the inverse map. HiGHS already owns the numerical block.
+    variables: tuple[cp.Variable, cp.Variable]
+    constraints: tuple[cp.Constraint, cp.Constraint]
+    row: int
+    column: int
+
+
+class _ExtendedChain:
+    """Complete CVXPY's inverse mapping before it unpacks the public master."""
+
+    def __init__(self, chain, blocks: list[_Installed], cuts, primal):
+        self.chain = chain
+        self.solver = chain.solver
+        self.blocks = blocks
+        self.cuts = cuts
+        self.primal = primal
+
+    def invert(self, result, inverse):
+        solution = self.chain.invert(result, inverse)
+        if solution.status == cp.OPTIMAL:
+            dual = -np.asarray(result["solution"].row_dual)
+        elif solution.status == cp.INFEASIBLE:
+            dual = -np.asarray(result["dual_ray"][2])
+        else:
+            return solution
+        for constraint_id, row in self.cuts:
+            solution.dual_vars[constraint_id] = dual[row]
+        for item in self.blocks:
+            col, row = item.column, item.row
+            if self.primal is not None:
+                for var in item.variables:
+                    value = self.primal[col : col + var.size]
+                    solution.primal_vars[var.id] = value.reshape(var.shape)
+                    col += var.size
+            for constraint in item.constraints:
+                value = dual[row : row + constraint.size]
+                solution.dual_vars[constraint.id] = value.reshape(constraint.shape)
+                row += constraint.size
+        return solution
+
+
 class PersistentHighs:
     """One native solver per compiled model. A failed edit invalidates it."""
 
@@ -146,6 +190,9 @@ class PersistentHighs:
         self._lp: _LP | None = None
         self._highs: hp.Highs | None = None
         self._cuts: tuple[Scenario, ...] = ()
+        self._cut_rows: list[int] = []
+        self._blocks: list[_Installed] = []
+        self.pending: tuple[BudgetExtension, ...] = ()
         self._options: dict = {}
         self._mapping: tuple[Any, list] | None = None
         self.bound_violation = 0.0
@@ -173,6 +220,8 @@ class PersistentHighs:
         )
         _add_rows(highs, lp.matrix, lp.rhs, lp.equalities)
         self._cuts = ()
+        self._cut_rows = []
+        self._blocks = []
         self._highs = highs
         self.stats = replace(self.stats, builds=self.stats.builds + 1)
 
@@ -220,13 +269,22 @@ class PersistentHighs:
         lp = self._lp
         keep = set(cuts)
         removed = [
-            i + len(lp.rhs) for i, cut in enumerate(self._cuts) if cut not in keep
+            i
+            for i, cut in zip(self._cut_rows, self._cuts, strict=True)
+            if cut not in keep
         ]
         retained = len(self._cuts) - len(removed)
         if tuple(c for c in self._cuts if c in keep) != cuts[:retained]:
             raise SolverError("unexpected change in retained scenario order")
         if removed:
             _check(self._highs.deleteRows(len(removed), removed), "deleteRows")
+            for item in self._blocks:
+                item.row -= bisect_left(removed, item.row)
+            self._cut_rows = [
+                i - bisect_left(removed, i)
+                for i, c in zip(self._cut_rows, self._cuts, strict=True)
+                if c in keep
+            ]
         new = cuts[retained:]
         if new:
             if lp.x_start is None:
@@ -235,16 +293,73 @@ class PersistentHighs:
             # Embed the decision block without allocating zero columns.
             matrix = sparse.csr_matrix(
                 (rows.data, rows.indices + lp.x_start, rows.indptr),
-                shape=(len(new), len(lp.costs)),
+                shape=(len(new), self._highs.getNumCol()),
             )
             rhs = np.array([c.row[1] for c in new])
             _check_bounds(rhs, self._bound_limit)
+            start = self._highs.getNumRow()
             _add_rows(self._highs, matrix, rhs)
+            self._cut_rows.extend(range(start, start + len(new)))
         self._cuts = cuts
         self.stats = replace(
             self.stats,
             cuts_appended=self.stats.cuts_appended + len(new),
             cuts_deleted=self.stats.cuts_deleted + len(removed),
+        )
+
+    def _extend(
+        self, blocks: tuple[BudgetExtension, ...], x_size: int, had_basis: bool
+    ) -> None:
+        highs = self._highs
+        columns = 0
+        for block in blocks:
+            row, col = highs.getNumRow(), highs.getNumCol()
+            n = sum(v.size for v in block.variables)
+            _check_bounds(block.rhs, self._bound_limit)
+            _check(
+                highs.addCols(
+                    n, np.zeros(n), np.zeros(n), np.full(n, np.inf), 0, [], [], []
+                ),
+                "addCols",
+            )
+            local = block.matrix
+            indices = np.where(
+                local.indices < x_size,
+                local.indices + self._lp.x_start,
+                local.indices - x_size + col,
+            )
+            matrix = sparse.csr_matrix(
+                (local.data, indices, local.indptr), shape=(len(block.rhs), col + n)
+            )
+            _add_rows(highs, matrix, block.rhs)
+            self._blocks.append(
+                _Installed(block.variables, block.constraints, row, col)
+            )
+            columns += n
+
+        # HiGHS extends the basis on insertion. Deleting a nonbasic row
+        # can leave surplus basic variables. Have HiGHS check and repair
+        # these statuses instead of guessing which variables to demote.
+        preserved = repaired = False
+        if had_basis:
+            basis = highs.getBasis()
+            preserved = basis.valid
+            if (
+                not preserved
+                and len(basis.row_status) == highs.getNumRow()
+                and len(basis.col_status) == highs.getNumCol()
+            ):
+                basis.alien = True
+                _check(highs.setBasis(basis), "repairing promotion basis")
+                repaired = highs.getBasis().valid
+        s = self.stats
+        self.stats = replace(
+            s,
+            promotion_updates=s.promotion_updates + 1,
+            promotion_columns=s.promotion_columns + columns,
+            promotion_rows=s.promotion_rows + sum(len(b.rhs) for b in blocks),
+            bases_preserved=s.bases_preserved + int(preserved),
+            bases_repaired=s.bases_repaired + int(repaired),
         )
 
     def solve(
@@ -260,6 +375,8 @@ class PersistentHighs:
             ):
                 raise
             raise SolverError(f"persistent HiGHS: {exc}") from exc
+        finally:
+            self.pending = ()
 
     def _solve(
         self, problem: cp.Problem, x: cp.Variable, pool: dict[int, Scenario]
@@ -267,17 +384,24 @@ class PersistentHighs:
         dynamic = {i: cut for i, cut in pool.items() if cut.row is not None}
         constraints = problem.constraints
         permanent = [c for i, c in enumerate(constraints) if i not in dynamic]
+        pending = self.pending
+        extra_ids = [c.id for b in self._blocks for c in b.constraints]
+        extra_ids.extend(c.id for b in pending for c in b.constraints)
         # Cut pruning and insertion preserve permanent constraint identities.
         if (
             self._base is None
             or problem.objective is not self._base.objective
-            or [c.id for c in permanent] != [c.id for c in self._base.constraints]
+            or [c.id for c in permanent]
+            != [c.id for c in self._base.constraints] + extra_ids
+            or (extra_ids and (self._highs is None or self._lp.x_start is None))
         ):
             self._base = (
                 cp.Problem(problem.objective, permanent) if dynamic else problem
             )
             self._highs = None
             self._mapping = None
+            self._blocks = []
+            pending = ()
         if self._mapping is None:
             for param in self._base.parameters():
                 if param.value is None:
@@ -288,17 +412,27 @@ class PersistentHighs:
                 self._update(lp)
             else:
                 self._highs = None
+                if self._blocks or pending:
+                    # The parameter update changed the original matrix.
+                    # Recanonicalize the complete public formulation.
+                    self._base = cp.Problem(problem.objective, permanent)
+                    data, chain, inverse = self._base.get_problem_data(cp.HIGHS)
+                    lp = _LP.from_data(data, x)
+                    pending = ()
             self._lp = lp
             self._mapping = chain, inverse
         if self._highs is None:
             self._build(self._lp)
         else:
             self.stats = replace(self.stats, reuses=self.stats.reuses + 1)
+        had_basis = bool(pending) and self._highs.getBasis().valid
         self._sync_cuts(tuple(dynamic.values()))
-        return self._run(problem, *self._mapping, list(dynamic))
+        if pending:
+            self._extend(pending, x.size, had_basis)
+        return self._run(problem, *self._mapping, [constraints[i].id for i in dynamic])
 
     def _run(
-        self, problem: cp.Problem, chain: Any, inverse: list, dynamic: list[int]
+        self, problem: cp.Problem, chain: Any, inverse: list, cut_ids: list[int]
     ) -> float:
         lp = self._lp
         highs = self._highs
@@ -331,8 +465,7 @@ class PersistentHighs:
         )
         if status == hp.HighsModelStatus.kInfeasible:
             result["dual_ray"] = highs.getDualRay()
-        # CVXPY inverts only permanent rows. Unpack onto the public master
-        # so its objective, variables, constraints and solver_stats stay current.
+        primal = None
         if status == hp.HighsModelStatus.kOptimal:
             if (
                 not solution.value_valid
@@ -344,15 +477,18 @@ class PersistentHighs:
             primal = np.asarray(solution.col_value)
             if not np.all(np.isfinite(primal)):
                 raise SolverError("HiGHS returned a nonfinite primal solution")
+            base = primal[: lp.costs.size]
             self.bound_violation = max(
-                0.0, float(np.max(lp.lower - primal)), float(np.max(primal - lp.upper))
+                0.0, float(np.max(lp.lower - base)), float(np.max(base - lp.upper))
             )
-            duals = -np.asarray(solution.row_dual[len(lp.rhs) :])
+            if self._blocks:
+                self.bound_violation = max(
+                    self.bound_violation, -float(np.min(primal[lp.costs.size :]))
+                )
+        # CVXPY's original inverse map covers the base LP. Complete it for
+        # appended rows and columns before unpacking onto the public master.
+        if self._blocks or cut_ids:
+            cuts = zip(cut_ids, self._cut_rows, strict=True)
+            chain = _ExtendedChain(chain, self._blocks, cuts, primal)
         problem.unpack_results(result, chain, inverse)
-        if status == hp.HighsModelStatus.kOptimal:
-            constraints = problem.constraints
-            for index, dual in zip(dynamic, duals, strict=True):
-                constraint = constraints[index]
-                constraint.save_dual_value(dual)
-                problem.solution.dual_vars[constraint.id] = dual
         return problem.value

@@ -12,7 +12,9 @@ selector came close to the fastest measured plan. But every promotion it
 made happened during the first solve. Reusing the resulting formulation
 accounts for much of the evidence. A separate experiment found that
 continuing to promote after the first solve helped in a narrow regime and
-cost time overall.
+cost time overall when each promotion required rebuilding the native LP.
+The [incremental HiGHS follow-up](README.md#incremental-highs-promotion)
+finds a benefit from continued promotion on some longer sequences.
 
 ## What the guarantee covers
 
@@ -148,6 +150,21 @@ often a row will need new cuts across verified solves. It reduced later
 rebuilds from 130 to 77 on 54 mixed-width sequences and matched one
 batch in geometric mean time. A general speed advantage from continued
 adaptation remains an open question.
+
+## What changes with incremental promotion?
+
+A [paired experiment](README.md#incremental-highs-promotion) repeated
+the freeze comparison with 54 new 18-solve sequences. The unlimited
+policy made the same first-solve promotions as its frozen control for
+each backend mode. Continuing after solve one cost 33.8% more time
+with rebuilding and saved 7.9% with incremental insertion, by paired
+geometric mean. The gain was strongest on uniform-width rows. Mixed
+widths still cost 1.4% more than freezing.
+
+The cost-aware policy and unlimited promotion were within 0.5% of
+each other with insertion. The next comparison should test whether
+charging for LP size and predicting future cuts can improve on warm
+insertion alone across more problem families.
 
 ## Reproduce
 

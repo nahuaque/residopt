@@ -491,3 +491,113 @@ Wall-clock measurements can affect the decisions as well as the timings.
 ```bash
 uv run --locked python benchmarks/budgeted_linear.py --recurrence --csv tmp/benchmarks/recurrence.csv
 ```
+
+## Incremental HiGHS promotion
+
+**With in-place insertion, continuing promotion after solve one took
+7.9% less time than freezing the formulation.** With a rebuild per
+promotion batch it took 33.8% more. These are geometric means of paired
+end-to-end time ratios across 54 sequences. The [raw measurements](incremental.csv)
+include the first solve, with identical promotion decisions in each
+continued and frozen pair. Only later solves can benefit from continued
+adaptation. On solves 2–18 alone, the corresponding ratios were 0.910
+with insertion and 1.362 with rebuilding.
+
+| Resource limits | Continued / frozen, rebuild | Continued / frozen, insert | Continued wins with insertion |
+| --- | ---: | ---: | ---: |
+| Crowded, widths 6 and 44 | 1.728 | 1.014 | 5/18 |
+| Crowded, width 12 | 1.574 | 0.913 | 15/18 |
+| Few bottlenecks, width 12 | 0.881 | 0.844 | 15/18 |
+
+The clearest reversal was on crowded, uniform-width rows. Mixed widths
+still favored freezing slightly. With few bottlenecks only six sequences
+had later promotions. The others measure timing variation. Summing all
+54 elapsed times gives 13.44 seconds for continued insertion and 14.03
+for frozen insertion, a 4.2% reduction. The geometric mean gives equal
+weight to relative changes on short and long sequences.
+
+### Separating model reuse from basis reuse
+
+With unlimited batches, in-place promotion reduced native builds from
+733 to 54 and took less time on all 54 inputs. Of 679 insertions, 118
+preserved a valid basis directly and 561 needed repair. Clearing the
+basis after insertion still saved 29.1% against rebuilding. Keeping or
+repairing it saved a further 9.5% against clearing it and won 49 of 54
+pairs. These percentages use paired geometric means.
+
+Median milliseconds per 18-solve sequence, calculated separately for
+each column. The first three columns use unlimited promotion. The last
+two use insertion. Ratios above are computed per seed before aggregation.
+
+| Resource limits | Rebuild | Insert, reset basis | Insert, warm basis | One batch | Cost-aware |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Crowded, widths 6 and 44 | 800.50 | 498.11 | 421.73 | 432.09 | 420.49 |
+| Crowded, width 12 | 469.40 | 284.82 | 252.57 | 285.13 | 253.08 |
+| Few bottlenecks, width 12 | 68.47 | 62.24 | 61.73 | 63.95 | 63.02 |
+
+Relative to rebuilding under the same policy, insertion reduced time
+by 35.9% with unlimited batches, 9.7% with the repeat estimator and
+5.7% with one batch. The cost-aware policy responded to cheaper updates,
+increasing its batches from 125 to 242. With insertion it promoted 478
+rows after solve one, versus 1,225 under unlimited promotion. Their
+paired geometric mean times were within 0.5%, with 27 wins each.
+Cheaper insertion makes unlimited promotion a stronger baseline for
+future cost models.
+
+All 8,748 timed solves passed. The largest independent violation was
+below 7.3e-11 and the largest objective spread below 1.3e-11.
+
+### What changes in HiGHS
+
+The [native backend](../../../src/residopt/_highs.py) keeps the original
+CVXPY inverse map. Each promoted block adds nonnegative, zero-cost
+columns for the budget multipliers and slacks, followed by their exposure
+and limit rows. Retiring cuts can shift both surviving cuts and previously
+installed blocks. Their native row indices are updated so CVXPY receives
+the corresponding dual values. The public problem remains a complete LP
+that can be solved from scratch. A change to the original coefficient
+matrix still rebuilds the entire formulation.
+
+HiGHS can [extend a basis on insertion](https://github.com/ERGO-Code/HiGHS/blob/v1.15.1/highs/lp_data/HighsInterface.cpp#L1276-L1378).
+[Deleting a nonbasic row](https://github.com/ERGO-Code/HiGHS/blob/v1.15.1/highs/lp_data/HighsInterface.cpp#L741-L774)
+can leave too many basic variables. When a previously valid basis loses
+validity but the status arrays still match the revised LP, Residopt
+marks those statuses as `alien` and [asks HiGHS to check and repair them](https://github.com/ERGO-Code/HiGHS/blob/v1.15.1/highs/lp_data/Highs.cpp#L2595-L2655).
+Counters measure validity immediately before reoptimization. They do
+not track reuse of an LU factorization. A solver without a simplex basis
+can still use incremental promotion.
+
+### Controls and reproduction
+
+- The [benchmark](../../../benchmarks/incremental_highs.py) uses 18 solves
+  per product mix with margin changes up to 35%, uncertainty budget 2.5
+  and the same machine and solver settings as the six-solve study.
+  Mixed widths alternate between 6 and 44 across 120 resources and 52
+  products. Both other cases have width 12, 96 resources and 48 products.
+- Each case uses seeds 10800–10817, separate from the development trials.
+  Each of the nine plans runs once per input after untimed warmups.
+  Rotations in both directions put each plan in each position twice.
+  The timer includes model construction, all solves, promotion and cut
+  management, verification and independent checks. Input generation,
+  cross-plan comparisons and file output are outside the timer.
+- `adaptive` allows one promotion round. `unlimited` permits promotion
+  on the second violation of each deferred row. `frozen` uses
+  the unlimited rule through solve one, then disables further promotion.
+  The benchmark checks identical first-solve promotion IDs and rounds
+  within each frozen and continued pair. `recurrence` uses the cost-aware
+  policy with repeat estimates. The measured price of the revised master
+  includes insertion or rebuilding, so the policy can select different
+  batches in each mode.
+- `rebuild` recreates the native LP after each promotion. `insert` enables
+  `incremental_highs=True`. The `reset` control uses insertion, skips basis
+  repair and clears the basis after each update. This intervention can
+  change presolve, solver trajectories and subsequent decisions. The
+  comparison measures the effect of this warm start on the workload.
+- Each solve checks all original rows, bounds and objective independently
+  at 1e-6. The benchmark also checks promotion and cut counts, inserted
+  dimensions and native builds. Results are from one machine and one
+  synthetic family. A small difference may reflect timing noise.
+
+```bash
+uv run --locked python benchmarks/incremental_highs.py --csv tmp/benchmarks/incremental.csv
+```

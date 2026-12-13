@@ -41,7 +41,11 @@ class PromotionDecision:
 
 @dataclass(frozen=True)
 class HighsStats:
-    """Native work during one persistent solve, summed over master rounds."""
+    """Native work during one persistent solve, summed over master rounds.
+
+    Promotion updates count in-place batches, included in reuses. Basis
+    counts refer to a valid simplex basis immediately before reoptimization.
+    """
 
     builds: int = 0
     reuses: int = 0
@@ -50,6 +54,11 @@ class HighsStats:
     column_bounds_updated: int = 0
     cuts_appended: int = 0
     cuts_deleted: int = 0
+    promotion_updates: int = 0
+    promotion_columns: int = 0
+    promotion_rows: int = 0
+    bases_preserved: int = 0
+    bases_repaired: int = 0
 
 
 @dataclass(frozen=True)

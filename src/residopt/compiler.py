@@ -12,6 +12,7 @@ import cvxpy as cp
 import numpy as np
 
 from ._budget_batch import (
+    BudgetExtension,
     BudgetVerification,
     budget_batch,
     can_batch_budget,
@@ -138,6 +139,7 @@ def _emit(
     *,
     batch: bool,
     batch_budget: bool,
+    extensions: list[BudgetExtension] | None = None,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Emit previously authorized plans into a new or revised master."""
 
@@ -169,10 +171,16 @@ def _emit(
         ):
             raise ValueError("compiled atom must match its original description")
         install(compiled.constraints, compiled.variables)
+        if extensions is not None:
+            extensions.append(
+                BudgetExtension.individual(
+                    atom, compiled.constraints, compiled.variables
+                )
+            )
     if grouped:
         install(*_spectral_batch(grouped, x))
     if budget_rows:
-        install(*budget_batch(budget_rows, x))
+        install(*budget_batch(budget_rows, x, extensions=extensions))
     return (
         tuple(a.atom_id for a in grouped) if len(grouped) > 1 else (),
         tuple(a.atom_id for a in budget_rows),
@@ -324,6 +332,17 @@ class CompiledModel:
         }
         constraints, cuts = self._without_cuts(discard)
         variables = dict(self.variables)
+        extensions = None
+        if (
+            promote is not None
+            and self._highs is not None
+            and self._budget_promotion.incremental_highs
+            and self.x.sparse_idx is None
+            and all(can_promote_budget(a) for a, _ in plans)
+            and all(c.row is not None for c in self._cuts.values())
+            and all(c.row is not None for c, _ in pending)
+        ):
+            extensions = []
         group, budget_group = _emit(
             plans,
             self.x,
@@ -331,6 +350,7 @@ class CompiledModel:
             variables,
             batch=self._batch,
             batch_budget=self._batch_budget,
+            extensions=extensions,
         )
         for scenario, cut in pending:
             cuts[len(constraints)] = scenario
@@ -376,6 +396,8 @@ class CompiledModel:
         )
         for name in ids:
             self._violation_counts.pop(name, None)
+        if extensions:
+            self._highs.pending = tuple(extensions)
         return installed
 
     def _promote_budget(

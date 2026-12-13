@@ -357,8 +357,10 @@ uses the ordinary CVXPY solver once, before the persistent master exists.
 Built-in budget cuts on ordinary decision vectors are appended and pruned
 directly in HiGHS. The public CVXPY problem includes those cuts too.
 Custom cuts and cuts on variables with a CVXPY sparsity attribute go through
-CVXPY and can require a rebuild. A change to the coefficient matrix,
-permanent constraints, or solver options also rebuilds the native LP.
+CVXPY and can require a rebuild. A change to the base coefficient matrix
+or solver options rebuilds the native LP. Permanent rewrites also rebuild
+it by default. [Incremental promotion](#incremental-promotion) lets HiGHS
+insert eligible budget LPs in place.
 Use `warm_start=False` for a fresh native instance at entry. Switching back
 to CVXPY releases the workspace. Both operations preserve installed cuts
 subject to the [cut policy](#managing-cuts-across-repeated-solves).
@@ -413,8 +415,7 @@ only their cuts and solves the revised master. Every original row still
 undergoes verification. Counts and permanent LPs persist across `solve()`
 calls on the same model.
 
-Each promotion round forces a native LP rebuild with persistent HiGHS.
-The default allows one such round per model. Set `max_batches=None` to
+The default policy allows one promotion round per model. Set `max_batches=None` to
 allow later rounds too. `solve_report.promotions` records each atom ID,
 round, violation count and number of retired cuts for this solve.
 `solve_report.promoted_atoms` lists the IDs. The updated strategies appear
@@ -425,6 +426,36 @@ after a margin change. In the [product-mix comparison](https://github.com/nahuaq
 one promotion round beat cuts alone in 37 of 40 trials. Nominal screening
 was faster in 38 of 40 comparisons with promotion. Try screening first
 when the nominal solution predicts which limits will bind.
+
+### Incremental promotion
+
+When several promotion rounds are likely, try inserting the new rows and
+auxiliary columns directly into the persistent LP.
+
+```python
+compiler = ResidualCompiler(
+    budget_promotion=BudgetPromotionPolicy(max_batches=None, incremental_highs=True)
+)
+# Compile once, then use model.solve(backend="persistent_highs") on each update.
+```
+
+This option also works with `CostAwarePromotionPolicy`. It applies to
+built-in budget rows on ordinary decision vectors when all current and
+incoming cuts have native rows. Otherwise the backend rebuilds from the
+public CVXPY master. The default CVXPY backend ignores the flag. The
+public problem always includes the new constraints and variables, and
+verification still checks each original row and the auxiliary bounds.
+
+`solve_report.highs.promotion_updates` counts batches inserted in place.
+These count as reuses. `promotion_columns` and `promotion_rows` count the
+LP additions. `bases_preserved` counts updates that kept a valid simplex
+basis. `bases_repaired` counts updates where HiGHS restored one after
+retiring cuts. An update can proceed without a basis. A failed native
+edit raises a solver error and discards the workspace. A retry rebuilds
+from the revised public problem.
+
+See the [paired insertion and basis experiment](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/budget/README.md#incremental-highs-promotion)
+for the effect on repeated promotion.
 
 ### Cost-aware promotion
 
@@ -449,8 +480,12 @@ expected solve, the policy keeps generating cuts. With the default
 
 From the second violation onward, the policy estimates how much separation
 time each eligible row could save over the remaining solves. It charges
-for extra LP variables and one shared rebuild. A rejected row receives
-a cut and can qualify again. The policy allows multiple batches unless
+for extra LP variables and one shared master update. The
+`rebuild_seconds` estimate uses the cold master time until the first
+rewrite, then the time to update and solve the revised master. This
+includes native insertion when enabled. An explicit `rebuild_seconds`
+overrides the estimate. A rejected row receives a cut and can qualify
+again. The policy allows multiple batches unless
 you set `max_batches`. Certificate checks, unbounded-master recovery and
 final verification apply as usual.
 
@@ -463,7 +498,7 @@ original elapsed-time rule, pass
 `CostAwarePromotionPolicy(estimate_recurrence=False)`.
 
 Inspect `model.solve_report.promotion_decisions` for the remaining horizon,
-per-row costs, shared rebuild estimate, selected IDs and reason. Each
+per-row costs, shared update estimate, selected IDs and reason. Each
 estimate reports `cut_probability`, `repeat_solves` and `opportunities`.
 The probability is `None` on the first solve or when disabled. Decisions
 are proposals. `model.solve_report.promotions` records installed changes.
