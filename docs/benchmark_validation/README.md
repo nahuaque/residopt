@@ -1,6 +1,8 @@
 # Benchmark validation on unseen problems
 
-The [spectral study](spectral/README.md) compares the new quadratic SOCP
+The [batching study](batching/README.md) measures joint CVXPY assembly and
+tests a local timing profile on repeated Halm fits. The
+[spectral study](spectral/README.md) compares individual quadratic SOCPs
 with SDP and retained cuts. The earlier quadratic studies use the SDP.
 
 For repeated solves, see the [public compiler selector](selector/README.md)

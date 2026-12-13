@@ -14,7 +14,7 @@ from .certificates import (
     Strategy,
     compose_labels,
 )
-from .calibrated import CalibratedSelector
+from .calibrated import CalibratedSelector, SpectralProfile
 from .compiler import (
     CompiledModel,
     ResidualCheck,
@@ -58,6 +58,7 @@ __all__ = [
     "ScreenedAtom",
     "SolveReport",
     "SolveTiming",
+    "SpectralProfile",
     "Strategy",
     "StrategyDecision",
     "StrategyContext",

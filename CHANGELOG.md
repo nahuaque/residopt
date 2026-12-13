@@ -9,6 +9,13 @@
 - Revisit `max_cone_score` and callbacks that depend on PSD blocks. Spectral
   atoms score `10*d + 2` and have their own certificate template. The opt-in
   calibrated selector uses separate SOCP and SDP timing profiles.
+- The compiler batches compatible spectral constraints by default, including
+  different dimensions. Automatic selection now considers dimensions two
+  and three in groups. Inspect `model.spectral_batches` or pass
+  `ResidualCompiler(batch_spectral=False)` for individual assembly.
+- `CalibratedSelector` accounts for batching and accepts a local
+  `SpectralProfile` for repeated unscreened workloads. Measure paired
+  sequences with representative updates as in `examples/repeated_spectral.py`.
 
 ## 0.2.0 (2026-12-13)
 

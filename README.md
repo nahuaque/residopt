@@ -210,16 +210,20 @@ compiler select a strategy before constructing conic expressions.
 `ResidualCompiler(strategy_selector=callback, expected_resolves=50)` calls the
 policy with an `AtomDescription` and a `StrategyContext`. The context includes
 the atom count, nominal active fraction when available, expected number of
-solves, decision dimension, solver and requested robust tolerance.
+solves, decision dimension, solver and requested robust tolerance. It also
+reports whether screening and spectral batching are enabled and the ordered
+dimensions of eligible spectral atoms.
 The callback returns a `StrategyDecision`. Certificate acceptance and the
 configured cone-size cap still apply. The default remains the score heuristic.
 
 ### Quadratic ellipsoid formulations
 
 `QuadraticEllipsoidAtom(..., formulation="auto")` proposes the spectral SOCP
-for uncertainty dimension `d >= 4` when the shape and coefficients pass a
-numerical scale check. Smaller or poorly scaled cases use the SDP. This
-choice happens before the compiler compares emission with oracle cuts.
+from uncertainty dimension four for a single atom. When at least two
+compatible quadratic atoms are present, `ResidualCompiler` considers
+dimensions two and three for spectral compilation as well. The shape and
+coefficients must pass a numerical scale check. Other automatic cases use
+the SDP. This choice precedes screening and the compile-or-oracle decision.
 Both rewrites allow indefinite Hessians and singular optimal margins.
 
 ```python
@@ -236,6 +240,15 @@ Explicit `"socp"` also works below dimension four and raises `ValueError`
 if the scale check fails. The certificate records the proposed template
 and `metadata["formulation_reason"]`. Check its `strategy` to see whether
 the compiler emitted it. The original-atom verifier runs in either case.
+
+By default the compiler stacks the selected spectral constraints in CVXPY,
+even when their dimensions differ. Each atom keeps its own multiplier,
+weights, cone score, certificate and residual check. Inspect
+`model.certificates` for the actual plan and `model.spectral_batches` for
+the atom IDs assembled together. A single survivor keeps its planned
+formulation. Standalone `atom.describe()` and `atom.compile(x)` use the
+single-atom rule. Set `ResidualCompiler(batch_spectral=False)` to use that
+rule throughout and emit each constraint separately.
 
 **Review existing cone limits.** The spectral score is `10*d + 2` for
 `d` three-dimensional cones, `d` linking equalities and two inequalities.
@@ -276,17 +289,63 @@ quadratic atom when the predicted speedup exceeds `minimum_speedup` (default
 `1.5`). It assumes the default cut pool. Estimates describe alternative
 whole workloads and should never be summed across atoms.
 
-The measured profile covers CLARABEL at robust tolerance `1e-5` or `1e-6`,
+The packaged profile covers CLARABEL at robust tolerance `1e-5` or `1e-6`,
 2–50 solves, 1–16 atoms, 1–8 decision coordinates and uncertainty dimensions
 4–24. When screened, at least 25% of atoms must be active. Unsupported inputs,
 including an unspecified solver, use the score heuristic. Inactive atoms
 stay deferred. Decisions without a calibrated estimate have
 `workload_estimate=None`. Separate measurements drive the
-[spectral SOCP](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/spectral/README.md)
+[batched](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/batching/README.md),
+[individual spectral SOCP](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/spectral/README.md)
 and [SDP](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/selector/README.md)
 estimates.
 
+### Using timings from previous solves
+
+For repeated, unscreened spectral workloads, measure both compilation and
+retained cuts on earlier sequences with representative updates. The
+[runnable example](https://github.com/nahuaque/residopt/blob/main/examples/repeated_spectral.py)
+times and verifies paired trials, then uses their median costs to plan
+another sequence. Run it with `uv run python examples/repeated_spectral.py`.
+
+```python
+from residopt import CalibratedSelector, ResidualCompiler, SpectralProfile
+
+profile = SpectralProfile.from_trials(
+    solver="CLARABEL", robust_tolerance=1e-6, decision_dimension=x.size,
+    spectral_dimensions=tuple(a.uncertainty_dimension for a in atoms),
+    trials=trials,  # WorkloadEstimate records, in seconds
+)
+compiler = ResidualCompiler(
+    strategy_selector=CalibratedSelector(spectral_profile=profile),
+    expected_resolves=len(targets),
+)
+model = compiler.compile_problem(
+    x=x, objective=objective, atoms=atoms,
+    solver=profile.solver, robust_tolerance=profile.robust_tolerance,
+)
+```
+
+Each trial includes setup in the first interval and reports the mean
+cost per later solve. The local profile applies to the whole model when
+batching is enabled, all atoms are eligible for spectral compilation,
+and the solver, tolerance, decision count and ordered uncertainty dimensions
+match. Use equal-length trials and plan between two and that many solves.
+Otherwise the selector falls back to the packaged estimates or score rule.
+Choose a profile for your update pattern, solver options and hardware.
+ResidOpt does not infer future parameter changes or run calibration implicitly.
+
+On five held-out Halm networks the local profile chose compilation for two
+fits and retained cuts for 30 small updates. For those 30 fits the median
+fell from 409 ms with compilation to 152 ms. With larger updates the
+selector kept compilation and took 411 ms against 391 ms for cuts.
+
 ### Evidence for mixed models
+
+In the [batching comparison](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/batching/README.md),
+batching reduced the sum of median times from **0.701 s** to **0.651 s**
+across the same 16 mixed workloads. Screened selection took **0.518 s**.
+The earlier formulation comparison below used individual constraints.
 
 On 16 mixed workloads, the sum of median times was **0.712 s** for full
 spectral compilation, **7.073 s** for full SDP compilation and **1.280 s**
@@ -306,6 +365,7 @@ are specific to the workloads and solver tested. Calibration remains opt-in.
 ```bash
 uv run python benchmarks/mixed_workloads.py --output tmp/benchmarks/mixed
 uv run python benchmarks/mixed_workloads.py --compare-formulations --output tmp/benchmarks/spectral-mixed
+uv run python benchmarks/mixed_workloads.py --compare-batching --output tmp/benchmarks/batched-mixed
 ```
 
 Examples and tests

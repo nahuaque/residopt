@@ -187,6 +187,7 @@ def run_trial(
     tolerance: float,
     selector=None,
     formulation="auto",
+    batch_spectral=True,
 ) -> dict:
     screened = strategy in {"hybrid", "screened_oracle", "screened_calibrated"}
     if strategy in {"calibrated", "screened_calibrated"}:
@@ -207,13 +208,16 @@ def run_trial(
     target = cp.Parameter(case.p, value=targets[0])
     objective = x[0] if case.recovery else cp.sum_squares(x - target)
     compiler = ResidualCompiler(
-        strategy_selector=selector, expected_resolves=len(targets)
+        strategy_selector=selector,
+        expected_resolves=len(targets),
+        batch_spectral=batch_spectral,
     )
     options = solver_options(solver, tolerance)
     row = dict(
         case=case.name,
         family=case.family,
         formulation=formulation,
+        batch_spectral=batch_spectral,
         strategy=strategy,
         cut_pool=asdict(cut_pool),
         repeat=repeat,
@@ -249,6 +253,7 @@ def run_trial(
             )
         row["build_seconds"] = time.perf_counter() - started
         row["compilation"] = asdict(model.compilation_timing)
+        row["spectral_batches"] = model.spectral_batches
         row["quadratic_templates"] = [
             cert.template
             for atom, cert in zip(atoms, model.certificates, strict=True)
@@ -428,6 +433,7 @@ def run_suite(
     tolerance=1e-5,
     compare_cut_pools=False,
     formulation="auto",
+    batch_spectral=True,
 ) -> dict:
     strategies = ("full", *CUT_POOL_STRATEGIES) if compare_cut_pools else STRATEGIES
     rows = []
@@ -447,6 +453,7 @@ def run_suite(
                         solver=solver,
                         tolerance=tolerance,
                         formulation=formulation,
+                        batch_spectral=batch_spectral,
                     )
                 )
     add_agreement_checks(rows)
@@ -470,6 +477,7 @@ def main() -> None:
     parser.add_argument(
         "--formulation", choices=("auto", "sdp", "socp"), default="auto"
     )
+    parser.add_argument("--no-batch-spectral", action="store_true")
     parser.add_argument(
         "--compare-cut-pools",
         action="store_true",
@@ -495,6 +503,7 @@ def main() -> None:
         solver=args.solver,
         compare_cut_pools=args.compare_cut_pools,
         formulation=args.formulation,
+        batch_spectral=not args.no_batch_spectral,
     )
     result["tag"] = args.tag
     if args.output:

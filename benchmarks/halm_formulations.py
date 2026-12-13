@@ -11,7 +11,7 @@ from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
-from residopt import QuadraticEllipsoidAtom
+from residopt import QuadraticEllipsoidAtom, ResidualCompiler
 
 
 def main():
@@ -52,7 +52,14 @@ def main():
         if min(case.widths) < 4:
             methods.append("residopt_socp")
         print(f"Running {name}", flush=True)
-        with patch.object(halm, "run", run):
+        with (
+            patch.object(halm, "run", run),
+            patch.object(
+                halm,
+                "ResidualCompiler",
+                partial(ResidualCompiler, batch_spectral=False),
+            ),
+        ):
             result = halm.benchmark(
                 replace(case, methods=tuple(methods)), seeds=5, repeat=3
             )

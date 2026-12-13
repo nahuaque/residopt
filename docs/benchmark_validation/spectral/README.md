@@ -1,5 +1,9 @@
 # Spectral SOCP for quadratic ellipsoids
 
+These runs use individual constraint assembly. The reproduction scripts
+set `batch_spectral=False`. See the [follow-up study](../batching/README.md)
+for the current default and local timing profiles.
+
 The largest improvement came from changing the compiled formulation. On
 Halm's startup case, ResidOpt took **35.23 ms** with the automatic policy
 and **2,709.40 ms** with the SDP pinned, a **76.9×** ratio of medians.

@@ -140,7 +140,7 @@ def check_splits():
             seen.add(fingerprint)
 
 
-def measure(split, tolerance, formulation="sdp"):
+def measure(split, tolerance, formulation="sdp", *, batch_spectral=False):
     selector = CalibratedSelector() if split == "holdout" else None
     rows = []
     for case, size in cases(split):
@@ -161,6 +161,7 @@ def measure(split, tolerance, formulation="sdp"):
                         tolerance=tolerance,
                         selector=selector if strategy == group[2] else None,
                         formulation=formulation,
+                        batch_spectral=batch_spectral,
                     )
                     row.update(base_problem_id=fingerprint, solver="CLARABEL")
                     rows.append(row)
@@ -222,6 +223,7 @@ def _summarize_arm(runs, name, compiled_count, split):
 def paired_rows(rows, split):
     """Match complete, verified trials before computing any timing labels."""
     formulation = _single_formulation(rows)
+    batched = rows[0]["batch_spectral"]
     groups = defaultdict(dict)
     for row in rows:
         key = (row["case"], row["robust_tolerance"])
@@ -251,6 +253,7 @@ def paired_rows(rows, split):
                 workload = dict(
                     case=case.name,
                     formulation=formulation,
+                    batch_spectral=batched,
                     base_problem_id=fingerprint,
                     family=case.family,
                     solver="CLARABEL",
@@ -276,6 +279,17 @@ def paired_rows(rows, split):
                             != [TEMPLATES[formulation]] * count
                         ):
                             raise ValueError("unexpected quadratic template")
+                        if case.family == "quadratic":
+                            grouped = (
+                                batched
+                                and formulation == "socp"
+                                and row["initial_compiled"] > 1
+                            )
+                            batches = row["spectral_batches"]
+                            if [len(group) for group in batches] != (
+                                [row["initial_compiled"]] if grouped else []
+                            ):
+                                raise ValueError("unexpected spectral batch")
                         if any(row[k] != v for k, v in workload.items()):
                             raise ValueError("inconsistent workload data")
                     result.update(_summarize_arm(runs, name, compiled_count, split))
@@ -313,6 +327,8 @@ def context(row):
         row["solver"],
         float(row["robust_tolerance"]),
         int(row["p"]),
+        batch_spectral=str(row.get("batch_spectral", False)) == "True",
+        screened=row["active_fraction"] not in (None, ""),
     )
 
 
@@ -321,6 +337,9 @@ def _single_formulation(rows):
     names = {row.get("formulation", "sdp") for row in rows}
     if len(names) != 1 or not names.issubset(TEMPLATES):
         raise ValueError("expected measurements for a single quadratic formulation")
+    modes = {str(r.get("batch_spectral", False)) for r in rows}
+    if len(modes) != 1 or not modes.issubset({"True", "False"}):
+        raise ValueError("expected a single batching policy")
     return names.pop()
 
 
@@ -432,6 +451,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--split", choices=("calibration", "holdout"), required=True)
     parser.add_argument("--formulation", choices=tuple(TEMPLATES), default="sdp")
+    parser.add_argument("--batch-spectral", action="store_true")
     parser.add_argument(
         "--output",
         type=Path,
@@ -444,7 +464,14 @@ def main():
     check_splits()
     rows = []
     for tolerance in TOLERANCES:
-        rows.extend(measure(args.split, tolerance, args.formulation))
+        rows.extend(
+            measure(
+                args.split,
+                tolerance,
+                args.formulation,
+                batch_spectral=args.batch_spectral,
+            )
+        )
     args.output.parent.mkdir(exist_ok=True, parents=True)
     args.output.with_suffix(".json").write_text(
         json.dumps(

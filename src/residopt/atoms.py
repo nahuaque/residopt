@@ -9,6 +9,7 @@ from typing import Any, Literal, Protocol
 
 import cvxpy as cp
 import numpy as np
+from scipy import sparse
 from scipy.linalg import lu_factor, lu_solve
 from scipy.linalg.blas import dnrm2
 
@@ -414,7 +415,7 @@ class QuadraticEllipsoidAtom(_EllipsoidMethods):
     """Compile sup_{||C b|| <= rho} .5*b.T*H*b + (S*x+s0).T*b + r.T*x+r0 <= g.T*x+h.
 
     Choose the exact counterpart before applying the compile-or-oracle policy.
-    Auto retains the SDP for small dimensions and poorly scaled spectral data.
+    Auto retains the SDP for small isolated atoms and poorly scaled spectral data.
     """
 
     atom_id: str
@@ -460,8 +461,6 @@ class QuadraticEllipsoidAtom(_EllipsoidMethods):
         if self.formulation == "sdp":
             return "explicit SDP"
         d = self.uncertainty_dimension
-        if self.formulation == "auto" and d < 4:
-            return "small uncertainty dimension"
         # A = C/rho. Screen large amplification in the two solves for H
         # and large affine coefficients before constructing any cone model.
         # This is a conservative scale heuristic, not a feasibility check.
@@ -492,8 +491,20 @@ class QuadraticEllipsoidAtom(_EllipsoidMethods):
     def uncertainty_dimension(self) -> int:
         return int(self.C.shape[0])
 
+    def _sdp_reason(self, *, grouped: bool) -> str | None:
+        if self._spectral_exclusion:
+            return self._spectral_exclusion
+        minimum = 2 if grouped else 4
+        if self.formulation == "auto" and self.uncertainty_dimension < minimum:
+            return "small uncertainty dimension"
+        return None
+
     def describe(self) -> AtomDescription:
-        spectral = self._spectral_exclusion is None
+        return self._describe_quadratic(grouped=False)
+
+    def _describe_quadratic(self, *, grouped: bool) -> AtomDescription:
+        reason = self._sdp_reason(grouped=grouped)
+        spectral = reason is None
         template = _SOCP_TEMPLATE if spectral else _SDP_TEMPLATE
         return self._description(
             _quadratic_cost(self.uncertainty_dimension, template),
@@ -502,27 +513,20 @@ class QuadraticEllipsoidAtom(_EllipsoidMethods):
             "single ellipsoidal quadratic constraint with C.T C positive definite and rho > 0",
             rho=self.rho,
             formulation=self.formulation,
-            formulation_reason=self._spectral_exclusion or "spectral reduction",
+            formulation_reason=reason
+            or (
+                "grouped spectral reduction"
+                if grouped and self._sdp_reason(grouped=False)
+                else "spectral reduction"
+            ),
         )
 
     def compile(self, x: cp.Expression) -> CompiledAtom:
         self.validate_x(x)
         d = self.uncertainty_dimension
+        if self._sdp_reason(grouped=False) is None:
+            return self._compiled(*_spectral_batch([self], x))
         lam = cp.Variable(nonneg=True, name=f"{self.atom_id}_lambda")
-        if self._spectral_exclusion is None:
-            ball = self._quadratic_ball
-            z = cp.Variable(d, name=f"{self.atom_id}_rotated")
-            w = cp.Variable(d, name=f"{self.atom_id}_weights")
-            margin = lam - 0.5 * ball.eigenvalues
-            # Link z = U.T A^-T (S x + s0) without separately rounding
-            # transformed S and s0. Each cone enforces 4 margin_i w_i >= z_i²
-            # and both factors nonnegative, including zero margins.
-            constraints = [
-                (self._unit_shape.T @ ball.basis) @ z == self.S @ x + self.s0,
-                cp.SOC(margin + w, cp.vstack([z, margin - w]), axis=0),
-                lam + cp.sum(w) <= (self.g - self.r) @ x + self.h - self.r0,
-            ]
-            return self._compiled(constraints, {v.name(): v for v in (lam, z, w)})
         with np.errstate(over="raise", under="raise", invalid="raise"):
             gram = self._unit_shape.T @ self._unit_shape
         top_left = lam * gram - 0.5 * self.H
@@ -564,3 +568,53 @@ class QuadraticEllipsoidAtom(_EllipsoidMethods):
             + self.r0
             <= self.g @ x + self.h
         )
+
+
+def _spectral_batch(
+    atoms: list[QuadraticEllipsoidAtom], x: cp.Expression
+) -> tuple[list[Any], dict[str, cp.Variable]]:
+    """Stack independent spectral lifts, including unequal uncertainty dimensions."""
+    variables = {}
+    multipliers, rotated, weights, links, eigenvalues = [], [], [], [], []
+    for atom in atoms:
+        d = atom.uncertainty_dimension
+        ball = atom._quadratic_ball
+        lam = cp.Variable(nonneg=True, name=f"{atom.atom_id}_lambda")
+        z = cp.Variable(d, name=f"{atom.atom_id}_rotated")
+        w = cp.Variable(d, name=f"{atom.atom_id}_weights")
+        variables.update({v.name(): v for v in (lam, z, w)})
+        if len(atoms) == 1:
+            margin = lam - 0.5 * ball.eigenvalues
+            return [
+                (atom._unit_shape.T @ ball.basis) @ z == atom.S @ x + atom.s0,
+                cp.SOC(margin + w, cp.vstack([z, margin - w]), axis=0),
+                lam + cp.sum(w) <= (atom.g - atom.r) @ x + atom.h - atom.r0,
+            ], variables
+        multipliers.append(lam)
+        rotated.append(z)
+        weights.append(w)
+        links.append(sparse.coo_matrix(atom._unit_shape.T @ ball.basis))
+        eigenvalues.append(ball.eigenvalues)
+
+    # Keep the original affine expression intact before changing basis.
+    # Each cone enforces 4 margin_i w_i >= z_i², including zero margins.
+    # Each row sums exactly one atom's weights. Its transpose repeats that
+    # atom's multiplier across its own coordinates, never across groups.
+    sizes = [a.uncertainty_dimension for a in atoms]
+    n = sum(sizes)
+    sums = sparse.csr_matrix(
+        (np.ones(n), np.arange(n), np.cumsum([0, *sizes])), shape=(len(atoms), n)
+    )
+    lam, z, w = map(cp.hstack, (multipliers, rotated, weights))
+    margin = sums.T @ lam - 0.5 * np.concatenate(eigenvalues)
+    affine = np.vstack([a.S for a in atoms]) @ x + np.concatenate([a.s0 for a in atoms])
+    limit = (
+        np.vstack([a.g - a.r for a in atoms]) @ x
+        + np.array([a.h for a in atoms])
+        - np.array([a.r0 for a in atoms])
+    )
+    return [
+        sparse.block_diag(links, format="csr") @ z == affine,
+        cp.SOC(margin + w, cp.vstack([z, margin - w]), axis=0),
+        lam + sums @ w <= limit,
+    ], variables

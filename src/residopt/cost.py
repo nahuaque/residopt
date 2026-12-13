@@ -123,6 +123,9 @@ class StrategyContext:
     solver: str | None = None
     robust_tolerance: float = 1e-5
     decision_dimension: int | None = None
+    batch_spectral: bool = False
+    spectral_dimensions: tuple[int, ...] = ()
+    screened: bool = False
 
 
 def compilation_exclusion(

@@ -94,3 +94,29 @@ def test_rotations_require_complete_verified_trials(compare):
         summarize([*trials[:-1], dict(trials[-1], verified=False)])
     with pytest.raises(ValueError, match="template"):
         summarize([*trials[:-1], dict(trials[-1], quadratic_templates=[])])
+
+
+def test_batching_comparison_requires_distinct_emissions():
+    case = mixed.bench.Case("tiny", "mixed", 2, 4, 6, 2401)
+    specs, targets = mixed.bench.instance_data(case, 2)
+    arms = mixed.batching_strategies()
+    trials = mixed.measure(case, specs, targets, arms)
+    problem = mixed.study.problem_id(specs, targets)
+    assert mixed.summarize(case, 2, problem, arms, trials)["verified_solves"] == 32
+    next(t for t in trials if t["strategy"] == "full")["spectral_batches"] = ()
+    with pytest.raises(ValueError, match="batch plan"):
+        mixed.summarize(case, 2, problem, arms, trials)
+
+
+def test_batched_mixed_results_match_protocol():
+    path = Path(__file__).resolve().parents[1] / "docs/benchmark_validation/batching"
+    with (path / "mixed.csv").open() as f:
+        rows = list(csv.DictReader(f))
+    for (case, size), row in zip(mixed.cases(), rows, strict=True):
+        assert int(row["seed"]) == case.seed
+        assert int(row["verified_solves"]) == 16 * size
+        assert float(row["max_upper_bound"]) <= mixed.TOLERANCE
+        assert float(row["max_objective_gap"]) <= 10 * mixed.TOLERANCE
+        assert int(row["full_compiled"]) == int(row["individual_compiled"]) == case.m
+    totals = [sum(float(r[name]) for r in rows) for name in mixed.batching_strategies()]
+    assert totals == pytest.approx([0.651, 0.701, 1.260, 0.518], abs=0.0005)

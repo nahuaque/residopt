@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from math import exp, log, sumprod
+from math import exp, isfinite, log, sumprod
 from numbers import Real
+from statistics import median
+from typing import Iterable
 
 from .atoms import AtomDescription, _quadratic_cost, _SDP_TEMPLATE, _SOCP_TEMPLATE
 from .certificates import CertificateLabel, Strategy
 from .cost import StrategyContext, StrategyDecision, WorkloadEstimate, _score_strategy
-from .validation import positive_scalar
+from .validation import positive_integer, positive_scalar
 
 
 # Standardization folded into intercepts and slopes by benchmarks/calibrate_selector.py.
@@ -97,6 +99,47 @@ _SOCP_COEFFICIENTS = (
 )
 
 
+_BATCH_COEFFICIENTS = (
+    (
+        -5.8973513452,
+        0.1691070102,
+        0.3088288305,
+        0.2818110779,
+        0.1612283355,
+        0.295354597,
+        -0.0031166357,
+    ),
+    (
+        -8.2889153509,
+        0.499472492,
+        0.424272199,
+        0.3791280061,
+        -0.0607207097,
+        0.3846569726,
+        -0.0220989587,
+    ),
+    (
+        -5.2926659338,
+        0.0260314532,
+        0.2466232141,
+        0.7860813195,
+        0.2214751799,
+        0.260282897,
+        -0.0772401008,
+    ),
+    (
+        -9.1016753351,
+        0.3103945465,
+        0.0403056247,
+        2.4397855671,
+        -0.0061298859,
+        0.0033071929,
+        -0.2403375455,
+        0.2596070784,
+    ),
+)
+
+
 def _in_profile(d: int, context: StrategyContext) -> bool:
     active = context.screened_active_fraction
     return (
@@ -136,17 +179,138 @@ def _estimate(d: int, context: StrategyContext, coefficients) -> WorkloadEstimat
 
 
 @dataclass(frozen=True, kw_only=True)
+class SpectralProfile:
+    """Local timings for a family of unscreened spectral workloads.
+
+    Compare batched compilation with retaining all cuts. Supply seconds for
+    the first solve including setup and the mean of the subsequent solves.
+    Choose a profile measured with representative data, updates and options.
+    The measured solve count limits extrapolation of warm cut costs.
+    """
+
+    solver: str
+    robust_tolerance: float
+    decision_dimension: int
+    spectral_dimensions: tuple[int, ...]
+    timings: WorkloadEstimate
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.solver, str) or not self.solver.strip():
+            raise ValueError("solver must be a nonempty string")
+        object.__setattr__(
+            self,
+            "decision_dimension",
+            positive_integer(self.decision_dimension, "decision_dimension"),
+        )
+        dimensions = tuple(
+            positive_integer(d, "spectral dimension") for d in self.spectral_dimensions
+        )
+        if not dimensions:
+            raise ValueError("spectral_dimensions must be nonempty")
+        object.__setattr__(self, "spectral_dimensions", dimensions)
+        if not isinstance(self.timings, WorkloadEstimate):
+            raise TypeError("timings must be a WorkloadEstimate")
+        n = positive_integer(self.timings.expected_resolves, "expected_resolves")
+        if n < 2:
+            raise ValueError("measure at least two solves")
+
+        def positive_number(value, name):
+            if isinstance(value, bool) or not isinstance(value, Real):
+                raise ValueError(f"{name} must be a positive number")
+            return positive_scalar(value, name)
+
+        object.__setattr__(
+            self,
+            "robust_tolerance",
+            positive_number(self.robust_tolerance, "robust_tolerance"),
+        )
+        timings = WorkloadEstimate(
+            n,
+            *(
+                positive_number(getattr(self.timings, key), key)
+                for key in (
+                    "compiled_first",
+                    "compiled_later",
+                    "oracle_first",
+                    "oracle_later",
+                )
+            ),
+        )
+        if not isfinite(timings.compiled_seconds) or not isfinite(
+            timings.oracle_seconds
+        ):
+            raise ValueError("workload totals must be finite")
+        object.__setattr__(self, "timings", timings)
+
+    @classmethod
+    def from_trials(
+        cls,
+        *,
+        solver: str,
+        robust_tolerance: float,
+        decision_dimension: int,
+        spectral_dimensions: tuple[int, ...],
+        trials: Iterable[WorkloadEstimate],
+    ) -> SpectralProfile:
+        """Aggregate paired timings from matched, verified workloads of equal length."""
+        samples = [
+            cls(
+                solver=solver,
+                robust_tolerance=robust_tolerance,
+                decision_dimension=decision_dimension,
+                spectral_dimensions=spectral_dimensions,
+                timings=trial,
+            )
+            for trial in trials
+        ]
+        if not samples or len({s.timings.expected_resolves for s in samples}) != 1:
+            raise ValueError("provide paired trials of the same length")
+
+        def typical(key):
+            return median(getattr(s.timings, key) for s in samples)
+
+        return replace(
+            samples[0],
+            timings=WorkloadEstimate(
+                samples[0].timings.expected_resolves,
+                typical("compiled_first"),
+                typical("compiled_later"),
+                typical("oracle_first"),
+                typical("oracle_later"),
+            ),
+        )
+
+    def _matches(self, context: StrategyContext) -> bool:
+        return (
+            context.batch_spectral
+            and not context.screened
+            and context.screened_active_fraction is None
+            and self.solver == context.solver
+            and self.robust_tolerance == context.robust_tolerance
+            and self.decision_dimension == context.decision_dimension
+            and self.spectral_dimensions == context.spectral_dimensions
+            and len(self.spectral_dimensions) == context.atom_count
+            and 2 <= context.expected_resolves <= self.timings.expected_resolves
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
 class CalibratedSelector:
-    """Opt into a CLARABEL profile measured with default cut retention.
+    """Use a local spectral profile or packaged CLARABEL measurements.
 
     Compare the cost of compilation to deferred oracle separation. Use the
-    ordinary score rule outside the training range. The compiler checks
+    ordinary score rule outside the measured range. The compiler checks
     certificate eligibility, cone limits and nominal activity independently.
     """
 
     minimum_speedup: float = 1.5
+    spectral_profile: SpectralProfile | None = None
 
     def __post_init__(self) -> None:
+        if self.spectral_profile is not None and not isinstance(
+            self.spectral_profile, SpectralProfile
+        ):
+            raise TypeError("spectral_profile must be a SpectralProfile")
         if isinstance(self.minimum_speedup, bool) or not isinstance(
             self.minimum_speedup, Real
         ):
@@ -166,12 +330,26 @@ class CalibratedSelector:
             or cert.certified_model != "original"
             or cert.template not in (_SDP_TEMPLATE, _SOCP_TEMPLATE)
             or oracle is None
-            or not _in_profile(oracle.dimension, context)
-            or description.cost != _quadratic_cost(oracle.dimension, cert.template)
         ):
             return None
+        local = self.spectral_profile
+        if (
+            cert.template == _SOCP_TEMPLATE
+            and local is not None
+            and local._matches(context)
+            and oracle.dimension in local.spectral_dimensions
+            and description.cost == _quadratic_cost(oracle.dimension, cert.template)
+        ):
+            return replace(local.timings, expected_resolves=context.expected_resolves)
+        if not _in_profile(
+            oracle.dimension, context
+        ) or description.cost != _quadratic_cost(oracle.dimension, cert.template):
+            return None
         if cert.template == _SOCP_TEMPLATE:
-            return _estimate(oracle.dimension, context, _SOCP_COEFFICIENTS)
+            coefficients = (
+                _BATCH_COEFFICIENTS if context.batch_spectral else _SOCP_COEFFICIENTS
+            )
+            return _estimate(oracle.dimension, context, coefficients)
         return _estimate(oracle.dimension, context, _COEFFICIENTS)
 
     def __call__(
@@ -192,8 +370,16 @@ class CalibratedSelector:
             if compiled > self.minimum_speedup * deferred
             else Strategy.COMPILE
         )
+        source = "calibrated"
+        if description.certificate.template == _SOCP_TEMPLATE:
+            if self.spectral_profile is not None and self.spectral_profile._matches(
+                context
+            ):
+                source = "local spectral profile"
+            elif context.batch_spectral:
+                source = "calibrated with spectral batching"
         reason = (
-            f"calibrated {context.solver} {description.certificate.output} for "
+            f"{source} {context.solver} {description.certificate.output} for "
             f"{context.expected_resolves} solves "
             f"at tolerance {context.robust_tolerance:g} with all cuts retained, "
             f"estimated compile {compiled:.6g}s vs oracle {deferred:.6g}s "

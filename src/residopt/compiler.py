@@ -10,7 +10,13 @@ from typing import Any, Callable, Iterable, NoReturn
 import cvxpy as cp
 import numpy as np
 
-from .atoms import AtomDescription, RobustAtom
+from .atoms import (
+    AtomDescription,
+    QuadraticEllipsoidAtom,
+    RobustAtom,
+    _SOCP_TEMPLATE,
+    _spectral_batch,
+)
 from .certificates import CertificateLabel, ResidualCertificate, Strategy, model_name
 from .cost import (
     StrategyContext,
@@ -83,6 +89,53 @@ class RobustSolveError(RuntimeError):
         self.report = report
 
 
+def _can_group(atom: RobustAtom) -> bool:
+    # Subclasses and overrides own their compilation and certificate contracts.
+    return (
+        type(atom) is QuadraticEllipsoidAtom
+        and "compile" not in vars(atom)
+        and "describe" not in vars(atom)
+        and atom._sdp_reason(grouped=True) is None
+    )
+
+
+def _emit(
+    plans: list[tuple[RobustAtom, AtomDescription]],
+    x: cp.Variable,
+    constraints: list[Any],
+    variables: dict[str, cp.Variable],
+    *,
+    batch: bool,
+) -> tuple[str, ...]:
+    """Emit the already authorized plans into a new master or a recovery copy."""
+    grouped = []
+    for atom, desc in plans:
+        if batch and _can_group(atom) and desc.certificate.template == _SOCP_TEMPLATE:
+            if atom._describe_quadratic(grouped=True) != desc:
+                raise ValueError("batch must match its original description")
+            grouped.append(atom)
+            continue
+        compiled = atom.compile(x)
+        if (
+            compiled.certificate != desc.certificate
+            or compiled.cost != desc.cost
+            or compiled.oracle_cost != desc.oracle_cost
+        ):
+            raise ValueError("compiled atom must match its original description")
+        if variables.keys() & compiled.variables.keys():
+            raise ValueError("auxiliary variable names must be unique")
+        constraints.extend(compiled.constraints)
+        variables.update(compiled.variables)
+    if not grouped:
+        return ()
+    cones, auxiliary = _spectral_batch(grouped, x)
+    if variables.keys() & auxiliary.keys():
+        raise ValueError("auxiliary variable names must be unique")
+    constraints.extend(cones)
+    variables.update(auxiliary)
+    return tuple(a.atom_id for a in grouped) if len(grouped) > 1 else ()
+
+
 @dataclass
 class CompiledModel:
     """A CVXPY master, original atoms, and separate rewrite/solve audit trails."""
@@ -98,6 +151,8 @@ class CompiledModel:
     x: cp.Variable | None = None
     screening_status: str | None = None
     _recovery_plans: tuple[AtomDescription, ...] = field(default=(), repr=False)
+    _batch: bool = field(default=False, repr=False)
+    spectral_batches: tuple[tuple[str, ...], ...] = ()
     # Only scenario cuts have entries. Recovery can append permanent
     # counterparts after cuts, so the pool need not be a contiguous suffix.
     _cuts: dict[int, Scenario] = field(default_factory=dict, init=False, repr=False)
@@ -178,28 +233,15 @@ class CompiledModel:
         atoms_by_id = {atom.atom_id: atom for atom in self.oracle_atoms}
         constraints = self.problem.constraints
         variables = dict(self.variables)
-        recovered = []
-        for description in self._recovery_plans:
-            atom_id = description.certificate.atom_id
-            if atom_id not in atoms_by_id:
-                continue
-            compiled = atoms_by_id[atom_id].compile(self.x)
-            if (
-                compiled.certificate != description.certificate
-                or compiled.cost != description.cost
-                or compiled.oracle_cost != description.oracle_cost
-            ):
-                raise ValueError(
-                    "recovery compilation must match its original description"
-                )
-            if variables.keys() & compiled.variables.keys():
-                raise ValueError("auxiliary variable names must be unique")
-            constraints.extend(compiled.constraints)
-            variables.update(compiled.variables)
-            recovered.append(atom_id)
-
-        if not recovered:
+        plans = [
+            (atoms_by_id[desc.certificate.atom_id], desc)
+            for desc in self._recovery_plans
+            if desc.certificate.atom_id in atoms_by_id
+        ]
+        if not plans:
             return ()
+        group = _emit(plans, self.x, constraints, variables, batch=self._batch)
+        recovered = [atom.atom_id for atom, _ in plans]
         recovered_ids = set(recovered)
         problem = cp.Problem(self.problem.objective, constraints)
         certificates = []
@@ -220,6 +262,8 @@ class CompiledModel:
         self.problem = problem
         self.constraints = constraints
         self.variables = variables
+        if group:
+            self.spectral_batches += (group,)
         self.certificates = certificates
         self.decisions = decisions
         self.oracle_atoms = [
@@ -542,6 +586,7 @@ class ResidualCompiler:
         max_cone_score: float | None = None,
         strategy_selector: StrategySelector | None = None,
         expected_resolves: int = 1,
+        batch_spectral: bool = True,
     ) -> None:
         if acceptable_labels is None:
             acceptable_labels = (
@@ -562,6 +607,9 @@ class ResidualCompiler:
             else nonnegative_scalar(max_cone_score, "max_cone_score")
         )
         self.strategy_selector = strategy_selector
+        if not isinstance(batch_spectral, bool):
+            raise ValueError("batch_spectral must be a boolean")
+        self.batch_spectral = batch_spectral
         self.expected_resolves = positive_integer(
             expected_resolves, "expected_resolves"
         )
@@ -629,7 +677,42 @@ class ResidualCompiler:
             if description.certificate.atom_id != atom.atom_id:
                 raise ValueError("certificate atom_id must match its atom")
             descriptions.append(description)
+        if self.batch_spectral:
+            candidates = [i for i, atom in enumerate(atom_list) if _can_group(atom)]
+            if len(candidates) > 1:
+                for i in candidates:
+                    if descriptions[i].certificate.template != _SOCP_TEMPLATE:
+                        descriptions[i] = atom_list[i]._describe_quadratic(grouped=True)
         return atom_list, descriptions
+
+    def _context(
+        self,
+        atoms: list[RobustAtom],
+        descriptions: list[AtomDescription],
+        solver: str | None,
+        robust_tolerance: float,
+        dimension: int,
+        *,
+        screened: bool = False,
+    ) -> StrategyContext:
+        return StrategyContext(
+            len(descriptions),
+            None,
+            self.expected_resolves,
+            solver,
+            robust_tolerance,
+            dimension,
+            batch_spectral=self.batch_spectral,
+            screened=screened,
+            spectral_dimensions=tuple(
+                d.oracle_cost.dimension
+                for atom, d in zip(atoms, descriptions, strict=True)
+                if _can_group(atom)
+                and d.certificate.template == _SOCP_TEMPLATE
+                and d.oracle_cost is not None
+                and self._exclusion(d) is None
+            ),
+        )
 
     def _assemble(
         self,
@@ -649,21 +732,12 @@ class ResidualCompiler:
         certificates = []
         oracle_atoms = []
         recovery_plans = []
+        plans = []
         for atom, description, decision in zip(
             atoms, descriptions, decisions, strict=True
         ):
             if decision.strategy is Strategy.COMPILE:
-                compiled = atom.compile(x)
-                if (
-                    compiled.certificate != description.certificate
-                    or compiled.cost != description.cost
-                    or compiled.oracle_cost != description.oracle_cost
-                ):
-                    raise ValueError("compiled atom must match its description")
-                if variables.keys() & compiled.variables.keys():
-                    raise ValueError("auxiliary variable names must be unique")
-                constraints.extend(compiled.constraints)
-                variables.update(compiled.variables)
+                plans.append((atom, description))
             else:
                 oracle_atoms.append(atom)
                 if self._exclusion(description, recovery=True) is None:
@@ -673,6 +747,7 @@ class ResidualCompiler:
                     decision.strategy, decision.reason
                 )
             )
+        group = _emit(plans, x, constraints, variables, batch=self.batch_spectral)
         sense = cp.Minimize(objective) if minimize else cp.Maximize(objective)
         problem = cp.Problem(sense, constraints)
         if not any(variable is x for variable in problem.variables()):
@@ -692,6 +767,8 @@ class ResidualCompiler:
             x,
             screening_status=screening_status,
             _recovery_plans=tuple(recovery_plans),
+            _batch=self.batch_spectral,
+            spectral_batches=(group,) if group else (),
         )
 
     def compile_problem(
@@ -709,13 +786,8 @@ class ResidualCompiler:
         started = perf_counter()
         robust_tolerance = positive_scalar(robust_tolerance, "robust_tolerance")
         atom_list, descriptions = self._prepare(x, atoms)
-        context = StrategyContext(
-            len(atom_list),
-            None,
-            self.expected_resolves,
-            solver,
-            robust_tolerance,
-            x.size,
+        context = self._context(
+            atom_list, descriptions, solver, robust_tolerance, x.size
         )
         decisions = [self._choose(description, context) for description in descriptions]
         model = self._assemble(
@@ -750,13 +822,8 @@ class ResidualCompiler:
         active_tolerance = nonnegative_scalar(active_tolerance, "active_tolerance")
         robust_tolerance = positive_scalar(robust_tolerance, "robust_tolerance")
         atom_list, descriptions = self._prepare(x, atoms)
-        context = StrategyContext(
-            len(atom_list),
-            None,
-            self.expected_resolves,
-            solver,
-            robust_tolerance,
-            x.size,
+        context = self._context(
+            atom_list, descriptions, solver, robust_tolerance, x.size, screened=True
         )
         base = list(base_constraints)
         sense = cp.Minimize(objective) if minimize else cp.Maximize(objective)

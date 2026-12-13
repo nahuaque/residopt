@@ -2,27 +2,42 @@
 
 import csv
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from benchmarks import calibrate_selector as study
-from residopt import CalibratedSelector, Strategy
-from residopt.calibrated import _COEFFICIENTS, _SOCP_COEFFICIENTS
+from benchmarks import calibrate_selector as study, halm_repeated
+from residopt import CalibratedSelector, Strategy, StrategyContext
+from residopt.calibrated import _BATCH_COEFFICIENTS, _COEFFICIENTS, _SOCP_COEFFICIENTS
 
 ROOT = Path(__file__).resolve().parents[1] / "docs/benchmark_validation/selector"
 
 
 def saved(split, formulation="sdp"):
     directory = ROOT if formulation == "sdp" else ROOT.parent / "spectral"
+    if formulation == "batch":
+        directory = ROOT.parent / "batching"
     with (directory / f"{split}.csv").open() as f:
         return list(csv.DictReader(f))
 
 
-@pytest.mark.parametrize("formulation", ["sdp", "socp"])
-def test_calibration_reproduces_packaged_coefficients_without_holdout(formulation):
+@pytest.mark.parametrize(
+    "formulation, coefficients, expected_correct, expected_excess",
+    [
+        ("sdp", _COEFFICIENTS, 119, 0.608),
+        ("socp", _SOCP_COEFFICIENTS, 134, 0.00645),
+        ("batch", _BATCH_COEFFICIENTS, 141, 0.00439),
+    ],
+)
+def test_calibration_reproduces_packaged_coefficients_without_holdout(
+    formulation, coefficients, expected_correct, expected_excess
+):
     train, test = saved("calibration", formulation), saved("holdout", formulation)
-    assert study._single_formulation(train + test) == formulation
+    assert study._single_formulation(train + test) == (
+        "socp" if formulation == "batch" else formulation
+    )
+    assert study.context(train[0]).batch_spectral == (formulation == "batch")
     ids = {r["base_problem_id"] for r in train}
     reserved = {r["base_problem_id"] for r in test}
     assert ids.isdisjoint(reserved)
@@ -30,20 +45,21 @@ def test_calibration_reproduces_packaged_coefficients_without_holdout(formulatio
     assert len(train) == 144 and len(test) == 68
     assert sum(int(r["verified_solves"]) for r in train) == 4784
     assert sum(int(r["verified_solves"]) for r in test) == 4968
-    coefficients = _COEFFICIENTS if formulation == "sdp" else _SOCP_COEFFICIENTS
     for actual, expected in zip(study.fit(train), coefficients, strict=True):
         np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-9)
     correct, excess = study.cross_validate(train)
-    assert correct == (119 if formulation == "sdp" else 134)
-    assert excess == pytest.approx(
-        0.608 if formulation == "sdp" else 0.00645, abs=0.001
-    )
+    assert correct == expected_correct
+    assert excess == pytest.approx(expected_excess, abs=0.001)
     study.check_splits()
 
 
 @pytest.mark.parametrize(
     "formulation, correct, excess, default_excess, seconds",
-    [("sdp", 34, 0.463, 8.651, 9.976), ("socp", 38, 0.00661, 0.00661, 3.232)],
+    [
+        ("sdp", 34, 0.463, 8.651, 9.976),
+        ("socp", 38, 0.00661, 0.00661, 3.232),
+        ("batch", 38, 0.000542, 0.000542, 3.002),
+    ],
 )
 def test_holdout_choices_replay_from_pre_solve_features_and_match_measured_costs(
     formulation, correct, excess, default_excess, seconds
@@ -68,7 +84,7 @@ def test_holdout_choices_replay_from_pre_solve_features_and_match_measured_costs
                 ),
                 1,
             )[0][:1],
-            formulation=formulation,
+            formulation=r.get("formulation", "sdp"),
         )[0]
         decision = selector(atom.describe(), ctx)
         assert decision.workload_estimate is not None
@@ -85,6 +101,42 @@ def test_holdout_choices_replay_from_pre_solve_features_and_match_measured_costs
 def test_formulations_cannot_be_pooled_in_one_fit():
     with pytest.raises(ValueError, match="single quadratic formulation"):
         study.fit([saved("calibration")[0], saved("calibration", "socp")[1]])
+    with pytest.raises(ValueError, match="batching policy"):
+        study.fit([saved("calibration", "batch")[0], saved("calibration", "socp")[1]])
+
+
+@pytest.mark.parametrize(
+    "name,step,solves,expected",
+    [
+        ("startup", 1e-5, 2, Strategy.COMPILE),
+        ("reuse", 1e-5, 30, Strategy.ORACLE),
+        ("movement", 1e-3, 30, Strategy.COMPILE),
+    ],
+)
+def test_replay_halm_decisions_without_access_to_holdout_timings(
+    name, step, solves, expected
+):
+    rows = saved("halm", "batch")
+    assert sum(int(r["repeats"]) * int(r["fits"]) for r in rows) == 5340
+    source = "reuse" if name == "startup" else name
+    train = [r for r in rows if r["case"] == source and int(r["seed"]) < 300]
+    case = SimpleNamespace(stations=32, widths=(64, 64), step=step, fits=30)
+    profile = halm_repeated.profile_from_rows(train, case, 1e-6)
+    selector = CalibratedSelector(spectral_profile=profile)
+    context = StrategyContext(2, None, solves, "CLARABEL", 1e-6, 131, True, (64, 64))
+    atom = study.bench.make_atoms(
+        study.bench.instance_data(
+            study.bench.Case("test", "quadratic", 131, 64, 2, 17), 1
+        )[0][:1]
+    )[0]
+    assert selector(atom.describe(), context).strategy is expected
+    selected = [r for r in rows if r["case"] == name and r["method"] == "selected"]
+    assert {int(r["seed"]) for r in selected} == set(range(300, 305))
+    assert all((int(r["cuts"]) > 0) == (expected is Strategy.ORACLE) for r in selected)
+    with pytest.raises(ValueError, match="invalid calibration"):
+        halm_repeated.profile_from_rows([*train, selected[0]], case, 1e-6)
+    with pytest.raises(ValueError, match="incomplete"):
+        halm_repeated.profile_from_rows(train[:-1], case, 1e-6)
 
 
 @pytest.mark.parametrize(

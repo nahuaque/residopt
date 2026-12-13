@@ -13,10 +13,12 @@ cuts on new problems that combine three constraint families.
 
 ## Running the benchmark
 
-The current harness defaults to automatic quadratic formulation selection.
-Pass `--formulation sdp` for the historical runs below or `--formulation socp`
-for the [spectral comparison](benchmark_validation/spectral/README.md).
-Trial records include the request and proposed quadratic templates.
+The current harness defaults to automatic quadratic formulation selection
+and [spectral batching](benchmark_validation/batching/README.md).
+Pass `--formulation sdp` for the historical runs below or
+`--formulation socp --no-batch-spectral` for individual spectral constraints.
+Trial records include the requested policy, proposed quadratic templates
+and the initial groups of atom IDs emitted together.
 
 ```bash
 uv run python benchmarks/hybrid_solver.py --suite all --repeat 3 --workload-size 3 --output tmp/benchmarks/hybrid.json

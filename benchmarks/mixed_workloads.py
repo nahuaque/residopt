@@ -6,8 +6,10 @@ import argparse
 import csv
 import hashlib
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from statistics import median
+from typing import Callable
 
 from residopt import CalibratedSelector, Strategy, StrategyDecision
 
@@ -40,6 +42,14 @@ def size_limit(training):
     return min(sorted({0, *(int(r["d"]) for r in training)}), key=seconds)
 
 
+@dataclass(frozen=True)
+class Arm:
+    strategy: str
+    policy: Callable | None
+    formulation: str
+    batch_spectral: bool = False
+
+
 def strategies(limit):
     score_limit = (limit + 1) ** 3 + 1
 
@@ -55,22 +65,33 @@ def strategies(limit):
     # The harness's two calibrated paths accept any selector callback.
     selector = CalibratedSelector()
     return {
-        "full": ("full", None, "sdp"),
-        "lazy": ("oracle", None, "sdp"),
-        "size": ("calibrated", size_rule, "sdp"),
-        "selected": ("calibrated", selector, "sdp"),
-        "screen_size": ("screened_calibrated", size_rule, "sdp"),
-        "screen_selected": ("screened_calibrated", selector, "sdp"),
+        "full": Arm("full", None, "sdp"),
+        "lazy": Arm("oracle", None, "sdp"),
+        "size": Arm("calibrated", size_rule, "sdp"),
+        "selected": Arm("calibrated", selector, "sdp"),
+        "screen_size": Arm("screened_calibrated", size_rule, "sdp"),
+        "screen_selected": Arm("screened_calibrated", selector, "sdp"),
     }
 
 
 def formulation_strategies():
     return {
-        "full": ("full", None, "sdp"),
-        "spectral": ("full", None, "socp"),
-        "lazy": ("oracle", None, "socp"),
-        "selected": ("calibrated", CalibratedSelector(), "socp"),
-        "screen_selected": ("screened_calibrated", CalibratedSelector(), "socp"),
+        "full": Arm("full", None, "sdp"),
+        "spectral": Arm("full", None, "socp"),
+        "lazy": Arm("oracle", None, "socp"),
+        "selected": Arm("calibrated", CalibratedSelector(), "socp"),
+        "screen_selected": Arm("screened_calibrated", CalibratedSelector(), "socp"),
+    }
+
+
+def batching_strategies():
+    return {
+        "full": Arm("full", None, "socp", batch_spectral=True),
+        "individual": Arm("full", None, "socp"),
+        "lazy": Arm("oracle", None, "socp", batch_spectral=True),
+        "screen_selected": Arm(
+            "screened_calibrated", CalibratedSelector(), "socp", batch_spectral=True
+        ),
     }
 
 
@@ -91,17 +112,18 @@ def measure(case, specs, targets, arms):
     order = list(arms)
     for repeat in range(len(order)):
         for name in order[repeat:] + order[:repeat]:
-            strategy, policy, formulation = arms[name]
+            arm = arms[name]
             row = bench.run_trial(
                 case,
                 specs,
                 targets,
-                strategy,
+                arm.strategy,
                 repeat,
                 solver="CLARABEL",
                 tolerance=TOLERANCE,
-                selector=policy,
-                formulation=formulation,
+                selector=arm.policy,
+                formulation=arm.formulation,
+                batch_spectral=arm.batch_spectral,
             )
             row["strategy"] = name
             trials.append(row)
@@ -118,7 +140,16 @@ def summarize(case, size, problem, arms, trials):
         raise ValueError("expected one trial per strategy and rotation")
     for t in trials:
         study._verify(t)
-        formulation = arms[t["strategy"]][2]
+        arm = arms[t["strategy"]]
+        formulation = arm.formulation
+        if t["batch_spectral"] != arm.batch_spectral:
+            raise ValueError("unexpected batching policy")
+        if arm.strategy in ("full", "oracle"):
+            grouped = arm.batch_spectral and arm.strategy == "full" and case.m // 3 > 1
+            if [len(group) for group in t["spectral_batches"]] != (
+                [case.m // 3] if grouped else []
+            ):
+                raise ValueError("unexpected batch plan")
         if t["formulation"] != formulation or t["quadratic_templates"] != [
             study.TEMPLATES[formulation]
         ] * (case.m // 3):
@@ -155,6 +186,7 @@ def summarize(case, size, problem, arms, trials):
         result[name + "_compiled"] = counts.pop()
     if (
         result["full_compiled"] != case.m
+        or result.get("individual_compiled", case.m) != case.m
         or result.get("spectral_compiled", case.m) != case.m
         or result["lazy_compiled"] != 0
     ):
@@ -167,12 +199,20 @@ def main():
     parser.add_argument(
         "--output", type=Path, required=True, help="New results directory"
     )
-    parser.add_argument("--compare-formulations", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--compare-formulations", action="store_true")
+    group.add_argument("--compare-batching", action="store_true")
     args = parser.parse_args()
     out = args.output
     training = saved("calibration")
-    limit = None if args.compare_formulations else size_limit(training)
-    arms = formulation_strategies() if args.compare_formulations else strategies(limit)
+    limit = None
+    if args.compare_batching:
+        arms = batching_strategies()
+    elif args.compare_formulations:
+        arms = formulation_strategies()
+    else:
+        limit = size_limit(training)
+        arms = strategies(limit)
     # Regenerate all splits on this machine as well. Hashes of matrix
     # products can differ across BLAS implementations.
     seen = {r["base_problem_id"] for r in training + saved("holdout")}
