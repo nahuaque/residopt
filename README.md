@@ -30,6 +30,8 @@ Implemented templates:
 - Single quadratic payloads over ellipsoids as exact S-lemma SDP certificates.
 - Certificate labels and propagation: exact, upper envelope, relaxation, oracle.
 - A simple compile-or-oracle cost rule for partial compilation.
+- An opt-in [calibrated selector](#calibrated-selector-for-repeated-solves)
+  for repeated quadratic ellipsoid solves with CLARABEL.
 - A screened hybrid compiler path that solves the nominal problem, compiles
   near-active atoms, and manages the rest with scenario cuts.
 - A shared solve loop with independent final verification of every atom,
@@ -172,13 +174,52 @@ Custom atoms implement the exported `RobustAtom` protocol, including `describe`,
 `compile`, `validate_x`, `oracle`, and `scenario_cut`. Descriptions let the
 compiler select a strategy before constructing conic expressions.
 
-`ResidualCompiler(strategy_selector=callback, expected_resolves=50)` accepts a
-policy called with an `AtomDescription` and a `StrategyContext` containing the
-atom count, nominal screened activity fraction (when available), and expected
-number of solves. The callback returns a `StrategyDecision`. Certificate
-acceptance and the configured cone-size cap still apply. The default remains
-the simple score heuristic; the experimental benchmark predictor is not
-automatically promoted to a production policy.
+`ResidualCompiler(strategy_selector=callback, expected_resolves=50)` calls the
+policy with an `AtomDescription` and a `StrategyContext`. The context includes
+the atom count, nominal active fraction when available, expected number of
+solves, decision dimension, solver and requested robust tolerance.
+The callback returns a `StrategyDecision`. Certificate acceptance and the
+configured cone-size cap still apply. The default remains the score heuristic.
+
+### Calibrated selector for repeated solves
+
+When solving a sequence of nearby objectives with the same quadratic
+ellipsoid constraints, you can opt into a measured wall-time comparison.
+Count the first solve in `expected_resolves` and use the same solver and
+tolerance for planning and solving.
+
+```python
+from residopt import CalibratedSelector, ResidualCompiler
+
+options = dict(solver="CLARABEL", robust_tolerance=1e-5)
+compiler = ResidualCompiler(
+    strategy_selector=CalibratedSelector(),
+    expected_resolves=len(targets),
+)
+target.value = targets[0]
+model = compiler.compile_screened_problem(
+    objective=objective, x=x, atoms=atoms, **options
+)
+for decision in model.decisions:
+    print(decision.strategy, decision.reason, decision.workload_estimate)
+for value in targets:
+    target.value = value
+    model.solve(**options)
+```
+
+`compile_problem` also accepts these options as planning hints. Neither
+compilation method sets solver options for subsequent calls to `solve`.
+The selector compares first-solve and later costs for each plan. It defers a
+quadratic atom when the predicted speedup exceeds `minimum_speedup` (default
+`1.5`). It assumes the default cut pool. Estimates describe alternative
+whole workloads and should never be summed across atoms.
+
+The measured profile covers CLARABEL at robust tolerance `1e-5` or `1e-6`,
+2–50 solves, 1–16 atoms, 1–8 decision coordinates and uncertainty dimensions
+4–24. When screened, at least 25% of atoms must be active. Unsupported inputs,
+including an unspecified solver, use the score heuristic. Inactive atoms
+stay deferred. Decisions without a calibrated estimate have
+`workload_estimate=None`. See the [held-out comparison and limitations](docs/benchmark_validation/selector/README.md).
 
 Run the Section 7-style robust conic regression example:
 

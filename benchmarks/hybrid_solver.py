@@ -42,6 +42,7 @@ class Case:
     m: int
     seed: int
     recovery: bool = False
+    tight_fraction: float = 0.5
 
 
 CASES = {
@@ -106,7 +107,7 @@ def instance_data(
             else case.family
         )
         B = rng.normal(size=(case.d, case.p)) / np.sqrt(case.d)
-        tight = i < case.m // 2
+        tight = i < int(case.m * case.tight_fraction)
         fields = dict(atom_id=f"{family}_{i}", s0=np.zeros(case.d), g=np.zeros(case.p))
         if family == "budget":
             gamma = case.d / 4
@@ -183,8 +184,19 @@ def run_trial(
     *,
     solver: str,
     tolerance: float,
+    selector=None,
 ) -> dict:
-    if strategy not in STRATEGIES and strategy not in CUT_POOL_STRATEGIES:
+    screened = strategy in {"hybrid", "screened_oracle", "screened_calibrated"}
+    if strategy in {"calibrated", "screened_calibrated"}:
+        if selector is None:
+            raise ValueError("calibrated trial requires a strategy selector")
+    elif selector is not None:
+        raise ValueError("only calibrated trials accept a custom selector")
+    elif strategy in {"full", "screened_oracle", *CUT_POOL_STRATEGIES}:
+        selector = forced_strategy(
+            Strategy.COMPILE if strategy == "full" else Strategy.ORACLE
+        )
+    elif strategy not in {"hybrid", "default"}:
         raise ValueError(f"unknown strategy {strategy!r}")
     cut_pool = CUT_POOL_STRATEGIES.get(strategy, KEEP_ALL)
     started = time.perf_counter()
@@ -192,15 +204,8 @@ def run_trial(
     x = cp.Variable(case.p, name="x")
     target = cp.Parameter(case.p, value=targets[0])
     objective = x[0] if case.recovery else cp.sum_squares(x - target)
-    policy = (
-        None
-        if strategy == "hybrid"
-        else forced_strategy(
-            Strategy.COMPILE if strategy == "full" else Strategy.ORACLE
-        )
-    )
     compiler = ResidualCompiler(
-        strategy_selector=policy, expected_resolves=len(targets)
+        strategy_selector=selector, expected_resolves=len(targets)
     )
     options = solver_options(solver, tolerance)
     row = dict(
@@ -228,7 +233,7 @@ def run_trial(
         compile_args = dict(
             objective=objective, x=x, atoms=atoms, minimize=not case.recovery
         )
-        if strategy == "hybrid":
+        if screened:
             model = compiler.compile_screened_problem(
                 **compile_args,
                 solver=solver,
@@ -236,10 +241,15 @@ def run_trial(
                 robust_tolerance=tolerance,
             )
         else:
-            model = compiler.compile_problem(**compile_args)
+            model = compiler.compile_problem(
+                **compile_args, solver=solver, robust_tolerance=tolerance
+            )
         row["build_seconds"] = time.perf_counter() - started
         row["compilation"] = asdict(model.compilation_timing)
         row["screening_status"] = model.screening_status
+        row["active_fraction"] = (
+            model.screened_active_count / case.m if model.screened_atoms else None
+        )
         row["initial_compiled"] = sum(
             c.strategy is Strategy.COMPILE for c in model.certificates
         )
@@ -270,6 +280,7 @@ def run_trial(
         row["final_compiled"] = sum(
             c.strategy is Strategy.COMPILE for c in model.certificates
         )
+        row["decision_reasons"] = list(dict.fromkeys(d.reason for d in model.decisions))
     except (RuntimeError, ValueError, cp.error.SolverError) as exc:
         row["error"] = f"{type(exc).__name__}: {exc}"
         if not row["build_seconds"]:

@@ -5,6 +5,8 @@ enabled. The September 10, 2026 comparison measures the original caching
 change. A December 13 follow-up measures the revised numerical checks.
 The [standalone validation study](benchmark_validation/README.md) and
 frozen paper artifacts remain separate.
+The [calibrated selector study](benchmark_validation/selector/README.md)
+uses this harness to compare planning policies on repeated solves.
 
 ## Running the benchmark
 

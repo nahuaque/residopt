@@ -14,6 +14,7 @@ from .certificates import (
     Strategy,
     compose_labels,
 )
+from .calibrated import CalibratedSelector
 from .compiler import (
     CompiledModel,
     ResidualCheck,
@@ -27,6 +28,7 @@ from .cost import (
     OracleCostEstimate,
     StrategyDecision,
     StrategyContext,
+    WorkloadEstimate,
     required_inner_tolerance,
 )
 from .oracles import OracleResult
@@ -36,6 +38,7 @@ from .diagnostics import CompilationTiming, OracleStats, SolveTiming
 __all__ = [
     "AtomDescription",
     "BudgetSupportAtom",
+    "CalibratedSelector",
     "CertificateLabel",
     "CompiledAtom",
     "CompiledModel",
@@ -58,6 +61,7 @@ __all__ = [
     "Strategy",
     "StrategyDecision",
     "StrategyContext",
+    "WorkloadEstimate",
     "compose_labels",
     "required_inner_tolerance",
 ]

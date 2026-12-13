@@ -80,6 +80,29 @@ def required_inner_tolerance(
 
 
 @dataclass(frozen=True)
+class WorkloadEstimate:
+    """Estimated wall seconds for two alternative plans for the whole workload.
+
+    First intervals include model setup and preparation. Later intervals
+    are mean costs per subsequent verified solve, including parameter updates.
+    """
+
+    expected_resolves: int
+    compiled_first: float
+    compiled_later: float
+    oracle_first: float
+    oracle_later: float
+
+    @property
+    def compiled_seconds(self) -> float:
+        return self.compiled_first + (self.expected_resolves - 1) * self.compiled_later
+
+    @property
+    def oracle_seconds(self) -> float:
+        return self.oracle_first + (self.expected_resolves - 1) * self.oracle_later
+
+
+@dataclass(frozen=True)
 class StrategyDecision:
     """Result of the partial-compilation strategy rule."""
 
@@ -87,6 +110,7 @@ class StrategyDecision:
     reason: str
     cone_score: float
     oracle_score: float | None
+    workload_estimate: WorkloadEstimate | None = None
 
 
 @dataclass(frozen=True)
@@ -96,6 +120,9 @@ class StrategyContext:
     atom_count: int
     screened_active_fraction: float | None
     expected_resolves: int
+    solver: str | None = None
+    robust_tolerance: float = 1e-5
+    decision_dimension: int | None = None
 
 
 def compilation_exclusion(
@@ -148,6 +175,11 @@ def choose_strategy(
     )
     if reason is not None:
         return StrategyDecision(Strategy.ORACLE, reason, cone_score, oracle_score)
+    return _score_strategy(cone_score, oracle_score)
+
+
+def _score_strategy(cone_score: float, oracle_score: float | None) -> StrategyDecision:
+    """Apply the default cost comparison after checking rewrite eligibility."""
     if oracle_score is not None and cone_score > oracle_score:
         return StrategyDecision(
             Strategy.ORACLE,

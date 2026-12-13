@@ -3,8 +3,8 @@
 Use `--feature-set workload` to estimate wall time for a fixed number of solves.
 The model estimates the cost of the first solve and the average cost of later
 solves separately. It ranks the cut policies you supply against cached compilation.
-It is an opt-in benchmark predictor. The production compiler still uses its
-existing per-atom policy.
+It is an opt-in benchmark predictor. The compiler offers a separate
+[opt-in selector](../selector/README.md) calibrated on public verified solves.
 
 ## Results on ten reserved workloads
 

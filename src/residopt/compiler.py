@@ -702,10 +702,21 @@ class ResidualCompiler:
         atoms: Iterable[RobustAtom],
         base_constraints: Iterable[Any] = (),
         minimize: bool = True,
+        solver: str | None = None,
+        robust_tolerance: float = 1e-5,
     ) -> CompiledModel:
+        """Plan without screening. Solver and tolerance are planning hints only."""
         started = perf_counter()
+        robust_tolerance = positive_scalar(robust_tolerance, "robust_tolerance")
         atom_list, descriptions = self._prepare(x, atoms)
-        context = StrategyContext(len(atom_list), None, self.expected_resolves)
+        context = StrategyContext(
+            len(atom_list),
+            None,
+            self.expected_resolves,
+            solver,
+            robust_tolerance,
+            x.size,
+        )
         decisions = [self._choose(description, context) for description in descriptions]
         model = self._assemble(
             objective=objective,
@@ -739,6 +750,14 @@ class ResidualCompiler:
         active_tolerance = nonnegative_scalar(active_tolerance, "active_tolerance")
         robust_tolerance = positive_scalar(robust_tolerance, "robust_tolerance")
         atom_list, descriptions = self._prepare(x, atoms)
+        context = StrategyContext(
+            len(atom_list),
+            None,
+            self.expected_resolves,
+            solver,
+            robust_tolerance,
+            x.size,
+        )
         base = list(base_constraints)
         sense = cp.Minimize(objective) if minimize else cp.Maximize(objective)
         nominal = cp.Problem(sense, base)
@@ -749,7 +768,6 @@ class ResidualCompiler:
             nominal.status in {cp.OPTIMAL, cp.OPTIMAL_INACCURATE}
             and not any(variable is x for variable in nominal.variables())
         ):
-            context = StrategyContext(len(atom_list), None, self.expected_resolves)
             decisions = []
             for description in descriptions:
                 decision = self._choose(description, context)
@@ -790,10 +808,9 @@ class ResidualCompiler:
         ]
         screening_seconds = perf_counter() - screening_started
         active = [residual >= -active_tolerance for residual in residuals]
-        context = StrategyContext(
-            len(atom_list),
-            sum(active) / len(active) if active else 0.0,
-            self.expected_resolves,
+        context = replace(
+            context,
+            screened_active_fraction=sum(active) / len(active) if active else 0.0,
         )
         decisions = []
         screened = []

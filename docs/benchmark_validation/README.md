@@ -1,8 +1,9 @@
 # Benchmark validation on unseen problems
 
-For repeated solves, see the [wall-time predictor study](workloads/README.md).
-It adds separate calibration and holdout workloads. The nine CSVs and results
-below remain the baseline for the original predictor.
+For repeated solves, see the [public compiler selector](selector/README.md)
+and the [standalone wall-time predictor](workloads/README.md). Each has
+separate calibration and holdout workloads. The nine CSVs and results below
+remain the baseline for the original predictor.
 
 On December 13, 2026 the predictor picked the faster strategy in **38 of 49
 wall-time comparisons** on unseen problems. Those choices cost **32.09% more**
