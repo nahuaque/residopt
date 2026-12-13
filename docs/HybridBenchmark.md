@@ -1,8 +1,9 @@
 # Public solver benchmark and oracle preparation
 
-Measured September 10, 2026. This benchmark exercises `CompiledModel.solve()`
-with its robust verification enabled. The older standalone benchmarks and
-frozen paper artifacts remain separate evidence.
+This benchmark exercises `CompiledModel.solve()` with robust verification
+enabled. The September 10, 2026 comparison measures the original caching
+change. A December 13 follow-up measures the revised numerical checks.
+The older standalone benchmarks and frozen paper artifacts remain separate.
 
 ## Running the benchmark
 
@@ -67,14 +68,16 @@ screening time is recorded separately in compilation diagnostics. Summary
 solve-loop calls only. Scalar `total_seconds` includes the full trial, including
 report capture and parameter updates; it is not the sum of overlapping fields.
 
-## Cache implementation
+## Current cache implementation
 
-Ellipsoid atoms prepare an LU factorization of `C` and the transformed affine
-map `C^-T [S, s0]` on their first oracle call. Later calls only evaluate the affine
-map and solve for the worst-case point using the saved factorization. Quadratic
-atoms additionally prepare `rho^2 C^-T H C^-1` and its eigendecomposition once.
-The trust-region solver still computes a feasible scenario and numerical dual
-upper bound for each new query and requested tolerance.
+Ellipsoid atoms use the unit-ball shape `A = C / rho` and cache its LU
+factorization on the first oracle call. Each query forms `S @ x + s0` in the
+original coordinates, recomputes rows with substantial cancellation using
+compensated arithmetic, then solves the transposed system. Transforming the
+columns and offset separately can lose significant digits before they cancel.
+Quadratic atoms also cache `A^-T H A^-1` and its eigendecomposition.
+Each query checks the scenario against the ellipsoid and compares its value
+in the original coordinates with the value computed on the unit ball.
 
 Built-in atom fields and numerical data are immutable. Construction takes its
 own copy of caller arrays, and immutable buffers prevent writes from being
@@ -83,7 +86,28 @@ the replacement. Copies and restored serialized atoms validate/freeze their
 data and start without prepared caches. This prevents cached factors from
 silently becoming inconsistent with an atom's source data.
 
-## Local before/after result
+## Verification follow-up on December 13, 2026
+
+The command above was run locally on commit `5abb329` and again with the
+revised checks. Both runs verified all 63 trials (189 solves), added 336 cuts
+and reported a maximum residual upper bound of `9.06e-6` at tolerance `1e-5`.
+The largest absolute change in a paired objective was `6.22e-15`.
+
+The extra transpose solves and checks added work. These are local medians in
+milliseconds for three repeats of the oracle strategy, including all three
+solves per trial. Timing differences also include run-to-run variation.
+
+| Case | Oracle before | Oracle revised | Total before | Total revised |
+| --- | ---: | ---: | ---: | ---: |
+| Ellipsoid, d=64 | 5.06 | 8.62 | 47.47 | 48.50 |
+| Quadratic, d=24 | 18.16 | 20.52 | 107.93 | 112.92 |
+| Mixed, d=24 | 4.70 | 6.64 | 27.89 | 32.94 |
+
+## Historical caching comparison on September 10, 2026
+
+The cached implementation measured below stored the transformed affine map
+`C^-T [S, s0]` as well as the factorization of `C`. The current implementation
+has removed that affine cache.
 
 The saved [summary and provenance](hybrid_benchmark_summary.json) contains all
 21 case/strategy groups before and after caching. Each run has 63 verified

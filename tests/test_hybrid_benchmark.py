@@ -26,7 +26,7 @@ def test_deterministic_workload_has_fresh_unprepared_atoms():
     first[0].oracle(targets[0])
     for a, b in zip(first, second, strict=True):
         assert a is not b
-        assert "_support_affine" not in b.__dict__
+        assert "_ellipsoid_factor" not in b.__dict__
         assert "_quadratic_ball" not in b.__dict__
         np.testing.assert_array_equal(a.S, b.S)
         assert not np.shares_memory(a.S, b.S)

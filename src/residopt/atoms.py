@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from dataclasses import FrozenInstanceError, dataclass, fields
 from functools import cached_property
+from math import fma, fsum, isfinite, ulp
 from typing import Any, Protocol
 
 import cvxpy as cp
 import numpy as np
 from scipy.linalg import lu_factor, lu_solve
+from scipy.linalg.blas import dnrm2
 
 from .certificates import CertificateLabel, ResidualCertificate
 from .cost import CostEstimate, OracleCostEstimate
@@ -66,6 +68,28 @@ def _ellipsoid_shape(value: Any) -> np.ndarray:
     return matrix
 
 
+def _dot_terms(row: np.ndarray, x: np.ndarray):
+    """Include the low part of each product when summing cancelling terms."""
+    if not row.any():
+        return
+    for a, b in zip(row, x, strict=True):
+        product = float(a) * float(b)
+        yield product
+        yield fma(a, b, -product)
+
+
+def _affine(S: np.ndarray, x: np.ndarray, s0: np.ndarray) -> np.ndarray:
+    """Recompute rows with significant cancellation using compensated products."""
+    with np.errstate(over="raise", invalid="raise", under="raise"):
+        value = S @ x + s0
+        magnitude = np.abs(S) @ np.abs(x) + np.abs(s0)
+    # A small result relative to the sum of magnitudes loses significant
+    # digits, even when the cancellation occurs inside the dot product.
+    for i in np.flatnonzero(np.abs(value) < magnitude * 0.01):
+        value[i] = fsum((*_dot_terms(S[i], x), s0[i]))
+    return value
+
+
 class _AtomMethods:
     def __setattr__(self, name: str, value: Any) -> None:
         if (
@@ -102,23 +126,6 @@ class _AtomMethods:
         # NumPy restores writable arrays; reconstruct to validate and freeze them.
         self.__init__(**state)
 
-    @cached_property
-    def _ellipsoid_factor(self) -> tuple[np.ndarray, np.ndarray]:
-        factor, pivots = lu_factor(self.C, check_finite=False)
-        return immutable_array(factor), immutable_array(pivots)
-
-    @cached_property
-    def _support_affine(self) -> np.ndarray:
-        # Solve for all columns together once. The last column is the offset.
-        return immutable_array(
-            lu_solve(
-                self._ellipsoid_factor,
-                np.column_stack((self.S, self.s0)),
-                trans=1,
-                check_finite=False,
-            )
-        )
-
     def _validate_common(self) -> None:
         if not isinstance(self.atom_id, str) or not self.atom_id.strip():
             raise ValueError("atom_id must be a nonempty string")
@@ -140,6 +147,27 @@ class _AtomMethods:
 
     def validate_x(self, x: cp.Expression) -> None:
         decision_expression(x, len(self.g))
+
+    def _support_result(
+        self,
+        x: np.ndarray,
+        point: np.ndarray,
+        scenario: float,
+        support: float,
+        tolerance: float,
+    ) -> OracleResult:
+        # A rounded support can erase a violation when subtracting a large
+        # limit. Allow for accumulation at the scale of the support, even
+        # when the resulting residual is close to zero.
+        if not isfinite(scenario) or abs(scenario - support) > tolerance:
+            raise RuntimeError("scenario and support disagree beyond tolerance")
+        offset = (*_dot_terms(-self.g, x), -self.h)
+        residual = fsum((scenario, *offset))
+        rounding = (len(x) + len(point) + 2) * ulp(support)
+        upper = fsum((support, rounding, *offset))
+        if rounding > tolerance and abs(residual) <= rounding:
+            raise RuntimeError("support rounding exceeds the requested tolerance")
+        return OracleResult(residual, max(residual, upper), point)
 
     def residual_value(self, x_value: Any, *, tolerance: float = 1e-8) -> float:
         """Return a numerical upper bound on the robust residual."""
@@ -187,17 +215,51 @@ class _AtomMethods:
             description.oracle_cost,
         )
 
+
+class _EllipsoidMethods(_AtomMethods):
+    @cached_property
+    def _unit_shape(self) -> np.ndarray:
+        # Work in unit-ball coordinates throughout. Scaling here avoids
+        # squaring the radius or multiplying tiny coefficients by it late.
+        with np.errstate(over="raise", under="raise", invalid="raise"):
+            return immutable_array(self.C / self.rho)
+
+    @cached_property
+    def _ellipsoid_factor(self) -> tuple[np.ndarray, np.ndarray]:
+        factor, pivots = lu_factor(self._unit_shape)
+        if not np.all(np.isfinite(factor)) or np.any(factor.diagonal() == 0):
+            raise ValueError("unusable ellipsoid factorization")
+        return immutable_array(factor), immutable_array(pivots)
+
+    def _ball_linear_term(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        # Transform a single RHS. Solving for S and s0 separately can destroy
+        # significant digits before large opposing terms cancel.
+        s = _affine(self.S, x, self.s0)
+        q = lu_solve(self._ellipsoid_factor, s, trans=1)
+        if not np.all(np.isfinite(q)) or (not q.any() and s.any()):
+            raise ValueError("unrepresentable ellipsoid linear term")
+        return s, q
+
     def _ellipsoid_point(self, point: Any) -> np.ndarray:
         point = finite_array(point, "point", 1)
-        if point.shape != (self.uncertainty_dimension,) or np.linalg.norm(
-            self.C @ point
-        ) > self.rho * (1 + 1e-10):
+        self._check_scenario(point)
+        return point
+
+    def _check_scenario(self, point: np.ndarray) -> None:
+        if point.shape != (self.uncertainty_dimension,) or not (
+            dnrm2(self._unit_shape @ point) <= 1 + 1e-10
+        ):
             raise ValueError("point must belong to the atom's ellipsoid")
+
+    def _scenario(self, direction: np.ndarray) -> np.ndarray:
+        # Both directions come from finite, normalized ball coordinates.
+        point = lu_solve(self._ellipsoid_factor, direction, check_finite=False)
+        self._check_scenario(point)
         return point
 
 
 @dataclass
-class EllipsoidSupportAtom(_AtomMethods):
+class EllipsoidSupportAtom(_EllipsoidMethods):
     """Compile sup_{||C b|| <= rho} <S x + s0, b> <= g.T x + h."""
 
     atom_id: str
@@ -235,25 +297,21 @@ class EllipsoidSupportAtom(_AtomMethods):
         q = cp.Variable(self.uncertainty_dimension, name=f"{self.atom_id}_q")
         return self._compiled(
             [
-                self.C.T @ q == self.S @ x + self.s0,
-                self.rho * cp.norm(q, 2) <= self.g @ x + self.h,
+                self._unit_shape.T @ q == self.S @ x + self.s0,
+                cp.norm(q, 2) <= self.g @ x + self.h,
             ],
             {q.name(): q},
         )
 
     def oracle(self, x_value: Any, *, tolerance: float = 1e-8) -> OracleResult:
-        positive_scalar(tolerance, "tolerance")
+        tolerance = positive_scalar(tolerance, "tolerance")
         x = decision_value(x_value, len(self.g))
-        affine = self._support_affine
-        q = affine[:, :-1] @ x + affine[:, -1]
-        norm = float(np.linalg.norm(q))
-        point = (
-            lu_solve(self._ellipsoid_factor, self.rho * q / norm, check_finite=False)
-            if norm
-            else np.zeros_like(q)
-        )
-        residual = float(self.rho * norm - self.g @ x - self.h)
-        return OracleResult(residual, residual, point)
+        s, q = self._ball_linear_term(x)
+        support = dnrm2(q)
+        if not isfinite(support):
+            raise ValueError("nonfinite ellipsoid support")
+        point = self._scenario(q / support) if support else np.zeros_like(q)
+        return self._support_result(x, point, float(s @ point), support, tolerance)
 
     def scenario_cut(self, x: cp.Expression, point: Any) -> Any:
         self.validate_x(x)
@@ -308,9 +366,9 @@ class BudgetSupportAtom(_AtomMethods):
         )
 
     def oracle(self, x_value: Any, *, tolerance: float = 1e-8) -> OracleResult:
-        positive_scalar(tolerance, "tolerance")
+        tolerance = positive_scalar(tolerance, "tolerance")
         x = decision_value(x_value, len(self.g))
-        s = self.S @ x + self.s0
+        s = _affine(self.S, x, self.s0)
         remaining = self.Gamma
         point = np.zeros_like(s)
         for index in np.argsort(-s, kind="stable"):
@@ -318,8 +376,8 @@ class BudgetSupportAtom(_AtomMethods):
                 break
             point[index] = min(1.0, remaining)
             remaining -= point[index]
-        residual = float(s @ point - self.g @ x - self.h)
-        return OracleResult(residual, residual, point)
+        support = float(s @ point)
+        return self._support_result(x, point, support, support, tolerance)
 
     def scenario_cut(self, x: cp.Expression, point: Any) -> Any:
         self.validate_x(x)
@@ -335,7 +393,7 @@ class BudgetSupportAtom(_AtomMethods):
 
 
 @dataclass
-class QuadraticEllipsoidAtom(_AtomMethods):
+class QuadraticEllipsoidAtom(_EllipsoidMethods):
     """Compile sup_{||C b|| <= rho} .5*b.T*H*b + (S*x+s0).T*b + r.T*x+r0 <= g.T*x+h."""
 
     atom_id: str
@@ -369,11 +427,8 @@ class QuadraticEllipsoidAtom(_AtomMethods):
 
     @cached_property
     def _quadratic_ball(self) -> PreparedQuadraticBall:
-        left = lu_solve(self._ellipsoid_factor, self.H, trans=1, check_finite=False)
-        H_ball = (
-            self.rho**2
-            * lu_solve(self._ellipsoid_factor, left.T, trans=1, check_finite=False).T
-        )
+        left = lu_solve(self._ellipsoid_factor, self.H, trans=1)
+        H_ball = lu_solve(self._ellipsoid_factor, left.T, trans=1).T
         return PreparedQuadraticBall(H_ball)
 
     @property
@@ -395,10 +450,12 @@ class QuadraticEllipsoidAtom(_AtomMethods):
         self.validate_x(x)
         d = self.uncertainty_dimension
         lam = cp.Variable(nonneg=True, name=f"{self.atom_id}_lambda")
-        top_left = lam * (self.C.T @ self.C) - 0.5 * self.H
+        with np.errstate(over="raise", under="raise", invalid="raise"):
+            gram = self._unit_shape.T @ self._unit_shape
+        top_left = lam * gram - 0.5 * self.H
         top_right = -0.5 * cp.reshape(self.S @ x + self.s0, (d, 1), order="C")
         bottom_right = cp.reshape(
-            (self.g - self.r) @ x + self.h - self.r0 - lam * self.rho**2,
+            (self.g - self.r) @ x + self.h - self.r0 - lam,
             (1, 1),
             order="C",
         )
@@ -407,19 +464,19 @@ class QuadraticEllipsoidAtom(_AtomMethods):
 
     def oracle(self, x_value: Any, *, tolerance: float = 1e-8) -> OracleResult:
         x = decision_value(x_value, len(self.g))
-        affine = self._support_affine
-        s_ball = self.rho * (affine[:, :-1] @ x + affine[:, -1])
+        s, s_ball = self._ball_linear_term(x)
         result = self._quadratic_ball.maximize(s_ball, tolerance=tolerance)
-        point = lu_solve(
-            self._ellipsoid_factor, self.rho * result.point, check_finite=False
-        )
-        offset = float((self.r - self.g) @ x + self.r0 - self.h)
-        residual = float(
-            0.5 * point @ self.H @ point + (self.S @ x + self.s0) @ point + offset
-        )
+        point = self._scenario(result.point)
+        scenario = fsum((0.5 * point @ self.H @ point, s @ point))
+        if not isfinite(scenario) or abs(scenario - result.residual) > tolerance:
+            raise RuntimeError(
+                "quadratic scenario and ball residual disagree beyond tolerance"
+            )
+        offset = (*_dot_terms(self.r, x), *_dot_terms(-self.g, x), self.r0, -self.h)
+        residual = fsum((scenario, *offset))
         return OracleResult(
             residual,
-            max(residual, result.upper_bound + offset),
+            max(residual, fsum((result.upper_bound, *offset))),
             point,
             result.iterations,
         )

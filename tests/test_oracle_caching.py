@@ -101,7 +101,7 @@ def test_copies_and_serialized_atoms_keep_immutable_data_without_stale_caches(
     assert restored is not atom
     assert "_ellipsoid_factor" not in restored.__dict__
     assert "_quadratic_ball" not in restored.__dict__
-    assert "_support_affine" not in restored.__dict__
+    assert "_unit_shape" not in restored.__dict__
     with pytest.raises(ValueError):
         restored.S[0, 0] = 2.0
     with pytest.raises(ValueError):

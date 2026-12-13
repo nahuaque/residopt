@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from math import isfinite
 
 import numpy as np
+from scipy.linalg.blas import dnrm2
 
 from .validation import (
     finite_array,
@@ -30,13 +32,39 @@ class OracleResult:
     iterations: int = 0
 
     def __post_init__(self) -> None:
-        finite_scalar(self.residual, "oracle residual")
-        finite_scalar(self.upper_bound, "oracle upper bound")
-        if self.upper_bound < self.residual:
+        # A caller may reuse a zero-dimensional array as a scratch buffer.
+        residual = finite_scalar(self.residual, "oracle residual")
+        upper = finite_scalar(self.upper_bound, "oracle upper bound")
+        if upper < residual:
             raise ValueError(
                 "oracle upper bound must be at least its scenario residual"
             )
-        object.__setattr__(self, "point", finite_array(self.point, "oracle point", 1))
+        if (
+            isinstance(self.iterations, (bool, np.bool_))
+            or not isinstance(self.iterations, (int, np.integer))
+            or self.iterations < 0
+        ):
+            raise ValueError("oracle iterations must be a nonnegative integer")
+        object.__setattr__(self, "residual", residual)
+        object.__setattr__(self, "upper_bound", upper)
+        object.__setattr__(self, "iterations", int(self.iterations))
+        point = finite_array(self.point, "oracle point", 1)
+        object.__setattr__(self, "point", immutable_array(point))
+
+
+def checked_result(result: OracleResult) -> OracleResult:
+    """Validate the bounds of a custom or built-in oracle at the point of use."""
+    if not isinstance(result, OracleResult):
+        raise TypeError(
+            "oracle() must return an OracleResult with finite residual bounds"
+        )
+    if not (
+        isfinite(result.residual)
+        and isfinite(result.upper_bound)
+        and result.residual <= result.upper_bound
+    ):
+        raise ValueError("oracle bounds must be finite and ordered")
+    return result
 
 
 @dataclass(frozen=True)
@@ -106,7 +134,9 @@ def _quadratic_ball_maximum(
     max_iters = positive_integer(max_iters, "max_iters")
     coefficients = basis.T @ s
     boundary = max(0.0, float(eigenvalues[-1]))
-    scale = max(1.0, float(np.max(np.abs(eigenvalues))), float(np.linalg.norm(s)))
+    # BLAS nrm2 uses a scaled sum of squares. Inputs were checked on entry.
+    s_norm = dnrm2(s)
+    scale = max(1.0, float(np.max(np.abs(eigenvalues))), s_norm)
     rounding = 64 * np.finfo(float).eps * scale * len(s)
     best_point = np.zeros_like(s)
     best_value = 0.0
@@ -115,7 +145,10 @@ def _quadratic_ball_maximum(
     def consider(spectral_point: np.ndarray) -> None:
         nonlocal best_point, best_value
         point = basis @ spectral_point
-        point /= max(1.0, float(np.linalg.norm(point)))
+        length = dnrm2(point)
+        if not isfinite(length):
+            raise RuntimeError("nonfinite quadratic oracle direction")
+        point /= max(1.0, length)
         value = float(s @ point + 0.5 * point @ H @ point)
         if value >= best_value:
             best_point, best_value = point, value
@@ -126,7 +159,7 @@ def _quadratic_ball_maximum(
     regular = gaps > np.finfo(float).eps * scale * 8
     candidate = np.zeros_like(s)
     candidate[regular] = coefficients[regular] / gaps[regular]
-    if np.linalg.norm(candidate) <= 1.0:
+    if dnrm2(candidate) <= 1.0:
         if boundary > 0:
             candidate[-1] += np.copysign(
                 np.sqrt(max(0.0, 1.0 - float(candidate @ candidate))),
@@ -140,7 +173,7 @@ def _quadratic_ball_maximum(
                 return OracleResult(best_value, max(best_value, upper), best_point)
 
     low = boundary
-    high = boundary + max(1.0, float(np.linalg.norm(s)))
+    high = boundary + max(1.0, s_norm)
     for iteration in range(1, max_iters + 1):
         mu = 0.5 * (low + high)
         if mu <= boundary:
@@ -154,7 +187,7 @@ def _quadratic_ball_maximum(
             return OracleResult(
                 best_value, max(best_value, best_upper), best_point, iteration
             )
-        if np.linalg.norm(spectral_point) > 1.0:
+        if dnrm2(spectral_point) > 1.0:
             low = mu
         else:
             high = mu

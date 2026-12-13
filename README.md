@@ -41,8 +41,11 @@ Verified solves
 `CompiledModel.solve()` returns an objective only after checking all original
 robust atoms and the master constraints at `robust_tolerance` (default `1e-5`).
 Deferred atoms supply violated scenario cuts until the solution is verified.
-The quadratic oracle uses a primal value and a dual upper bound; feasibility
-uses the upper bound. These are numerical floating-point checks.
+Feasibility requires finite, ordered oracle bounds with every upper bound at
+or below the requested tolerance. The quadratic oracle computes a primal
+scenario value and a dual upper bound. These are floating-point checks. If
+rounding or disagreement between a scenario and its support prevents a
+reliable check, the solver can report an oracle error even on a feasible model.
 
 ```python
 value = model.solve(solver="CLARABEL", robust_tolerance=1e-5, max_rounds=100)
@@ -69,10 +72,12 @@ support the emitted cones. If recovery is unavailable or the resulting master
 is still unbounded, the call raises `RobustSolveError`; an incomplete master's
 unboundedness is not a conclusion about the original robust problem.
 
-An unbounded nominal screen also permits planning to continue. In that case,
-`model.screening_status` records the solver status, `screened_atoms` is empty,
-and the strategy callback receives `screened_active_fraction=None` instead of
-an invented activity estimate.
+When the nominal problem is unbounded or optimal but omits `x`, planning
+continues without an activity estimate. In either case, `model.screening_status`
+records the solver status, `screened_atoms` is empty,
+and the strategy callback receives `screened_active_fraction=None`.
+If the initial master would omit `x`, a redundant equality includes the
+variable and its declared domain so a feasibility solve obtains a fresh value.
 
 `solve_master()` explicitly solves only the current master and clears the
 verification report. The standalone ellipsoid/quadratic benchmarks use this
@@ -80,9 +85,22 @@ method and check feasibility separately; the public solver benchmark below
 measures `solve()` with verification included.
 `exact_certificates` describes an entirely compiled exact formulation
 of the original model; it is false for a model with deferred atoms and is separate
-from numerical verification. Relaxation certificates must name their modified
-`certified_model`; they are not accepted by default or marked conservative for
-the original model.
+from numerical verification.
+
+By default the compiler accepts only exact and upper-envelope certificates
+for `certified_model="original"`. Other scopes require an explicit name in
+`acceptable_models`, for example
+`ResidualCompiler(acceptable_models=("original", "half-limit"))`. A relaxation
+also requires `"relaxation"` in `acceptable_labels`. Both settings replace their
+respective defaults. An ineligible rewrite stays behind its original oracle.
+The strategy callback cannot override these restrictions or the cone-size cap.
+`solve_report.compiled_models` lists the distinct scopes of emitted counterparts.
+The solver still checks the original atoms, but a modified counterpart can
+change the optimum. Recovery always requires original exact certificates.
+
+`compose_labels` accepts certificate enums and their serialized values. It
+rejects unknown labels. Use it only in contexts monotone in the scalar residual
+and preserve any modified model names separately.
 
 Run a mixed SOCP/LP/oracle example:
 
@@ -103,13 +121,15 @@ caller-owned arrays. Use `dataclasses.replace(atom, h=new_bound)` to create a
 validated replacement, then compile a model with that replacement. Changing an
 atom via replacement does not change an already compiled CVXPY model.
 
-Ellipsoid oracles lazily cache the factorization of `C` and transformed affine
-coefficients. Quadratic oracles also cache the transformed Hessian and its
-eigendecomposition. Preparation happens on the first oracle call and is reused
+Ellipsoid oracles lazily cache the factorization of `C / rho`. Each query
+forms `S @ x + s0` before applying the transpose solve and uses compensated
+summation for rows with substantial cancellation. Quadratic oracles also cache
+the transformed Hessian and its eigendecomposition. Preparation happens on
+the first oracle call and is reused
 across decision values, tolerance refinements, and repeated solves. Replacement,
 copying, and deserialization create fresh caches. Every call still computes a
-fresh scenario and residual bound; quadratic feasibility uses the dual upper
-bound.
+fresh scenario and residual bound. `OracleResult` copies scalar bounds and
+stores a read-only scenario, so callers may reuse their input buffers.
 
 Custom atoms implement the exported `RobustAtom` protocol, including `describe`,
 `compile`, `validate_x`, `oracle`, and `scenario_cut`. Descriptions let the

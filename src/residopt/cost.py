@@ -98,6 +98,32 @@ class StrategyContext:
     expected_resolves: int
 
 
+def compilation_exclusion(
+    *,
+    label: CertificateLabel,
+    certified_model: str,
+    cost: CostEstimate,
+    acceptable_labels: frozenset[CertificateLabel],
+    acceptable_models: frozenset[str],
+    max_cone_score: float | None = None,
+    recovery: bool = False,
+) -> str | None:
+    """Return the hard restriction preventing emission, independent of cost policy."""
+    if label is CertificateLabel.ORACLE:
+        return "oracle certificates do not authorize a conic rewrite"
+    if label not in acceptable_labels:
+        return f"label {label.value!r} is outside the accepted certificate set"
+    if certified_model not in acceptable_models:
+        return f"certified model {certified_model!r} is outside the accepted model set"
+    if recovery and (
+        label is not CertificateLabel.EXACT or certified_model != "original"
+    ):
+        return "recovery requires an exact certificate for the original model"
+    if max_cone_score is not None and cost.cone_score > max_cone_score:
+        return f"cone score {cost.cone_score:.1f} exceeds configured maximum {max_cone_score:.1f}"
+    return None
+
+
 def choose_strategy(
     *,
     label: CertificateLabel,
@@ -105,25 +131,23 @@ def choose_strategy(
     oracle_cost: OracleCostEstimate | None,
     acceptable_labels: frozenset[CertificateLabel],
     max_cone_score: float | None = None,
+    certified_model: str = "original",
+    acceptable_models: frozenset[str] = frozenset({"original"}),
 ) -> StrategyDecision:
     """Choose whether a matched residual should be compiled or left to an oracle."""
 
     cone_score = cost.cone_score
     oracle_score = oracle_cost.score if oracle_cost else None
-    if label not in acceptable_labels:
-        return StrategyDecision(
-            Strategy.ORACLE,
-            f"label {label.value!r} is outside the accepted certificate set",
-            cone_score,
-            oracle_score,
-        )
-    if max_cone_score is not None and cone_score > max_cone_score:
-        return StrategyDecision(
-            Strategy.ORACLE,
-            f"cone score {cone_score:.1f} exceeds configured maximum {max_cone_score:.1f}",
-            cone_score,
-            oracle_score,
-        )
+    reason = compilation_exclusion(
+        label=CertificateLabel(label),
+        certified_model=certified_model,
+        cost=cost,
+        acceptable_labels=acceptable_labels,
+        acceptable_models=acceptable_models,
+        max_cone_score=max_cone_score,
+    )
+    if reason is not None:
+        return StrategyDecision(Strategy.ORACLE, reason, cone_score, oracle_score)
     if oracle_score is not None and cone_score > oracle_score:
         return StrategyDecision(
             Strategy.ORACLE,

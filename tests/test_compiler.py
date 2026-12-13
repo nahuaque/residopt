@@ -1,3 +1,5 @@
+import json
+from dataclasses import asdict
 from unittest.mock import patch
 
 import cvxpy as cp
@@ -189,7 +191,52 @@ def test_solver_error_clears_previous_verification():
     with pytest.raises(RobustSolveError):
         model.solve(solver="NOT_A_SOLVER")
     assert model.solve_report.status == "solver_error"
+    assert model.solve_report.master_status is None
     assert not model.solve_report.robust_feasible
+
+
+@pytest.mark.parametrize("invalid", [np.nan, np.inf, -np.inf, None])
+def test_invalid_objective_preserves_json_failure_report(invalid):
+    model = model_for(bound())
+    model.solve(solver="CLARABEL")
+    with patch.object(model.problem, "solve", return_value=invalid):
+        with pytest.raises(RobustSolveError) as error:
+            model.solve(solver="CLARABEL")
+    assert error.value.report.status == "invalid_solution"
+    assert error.value.report.objective is None
+    json.dumps(asdict(error.value.report), allow_nan=False)
+
+
+@pytest.mark.parametrize("screened", [True, False])
+@pytest.mark.parametrize("preset", [None, 2.0])
+def test_feasibility_only_master_gets_a_fresh_decision_and_adds_cuts(screened, preset):
+    x = cp.Variable(1)
+    if preset is not None:
+        x.value = np.array([preset])
+    # |x - 2| <= 1 excludes the solver's unconstrained starting point.
+    atom = EllipsoidSupportAtom("interval", [[1]], 1, [[1]], [-2], [0], 1)
+    compiler = ResidualCompiler(max_cone_score=0)
+    if screened:
+        model = compiler.compile_screened_problem(
+            objective=0, x=x, atoms=[atom], solver="CLARABEL"
+        )
+        assert model.screened_atoms == []
+        assert model.compilation_timing.screening_oracle_seconds == 0
+    else:
+        model = compiler.compile_problem(objective=0, x=x, atoms=[atom])
+    assert model.solve(solver="CLARABEL") == 0
+    assert model.solve_report.cuts_added > 0
+    assert 1 - 1e-5 <= x.value[0] <= 3 + 1e-5
+
+
+def test_master_omitting_decision_preserves_domain_and_unrelated_objective():
+    x = cp.Variable(1, bounds=[2, 4])
+    y = cp.Variable()
+    model = ResidualCompiler(max_cone_score=0).compile_screened_problem(
+        x=x, objective=y, base_constraints=[y >= 7], atoms=[], solver="CLARABEL"
+    )
+    assert model.solve(solver="CLARABEL") == pytest.approx(7)
+    assert 2 <= x.value[0] <= 4
 
 
 def test_inaccurate_base_constraint_violation_cannot_be_verified():
