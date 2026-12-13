@@ -15,7 +15,8 @@ feasibility check is separate from the rewrite certificate.
 [Archived paper (Zenodo PDF)](https://zenodo.org/records/21197063/files/ResidualCompilation.pdf?download=1)
 · [Updated manuscript](https://github.com/nahuaque/residopt/blob/main/docs/ResidualCompilation.tex)
 · [Source and examples](https://github.com/nahuaque/residopt)
-· [Upgrading from 0.1.0](https://github.com/nahuaque/residopt/blob/main/CHANGELOG.md#upgrading-from-010)
+· [Upgrading from 0.2.0](#upgrading-from-020)
+· [Changelog](https://github.com/nahuaque/residopt/blob/main/CHANGELOG.md)
 
 Installation and first solve
 ----------------------------
@@ -25,7 +26,7 @@ for this release. Newer Python versions may require building
 [CVXPY](https://pypi.org/project/cvxpy/#files) from source.
 
 ```bash
-python -m pip install "residopt>=0.2.0"
+python -m pip install "residopt>=0.3.0"
 ```
 
 Choose the value of `x` closest to 2 subject to `b * x <= 1` for every
@@ -51,6 +52,45 @@ The `uv run` commands below assume a source checkout. The wheel contains the
 library. The source distribution also includes examples and benchmark scripts.
 Install `residopt[benchmarks]` for the extra benchmark dependencies when using
 pip. The default `uv` development environment already includes them.
+
+Upgrading from 0.2.0
+--------------------
+
+**Review cone limits and strategy callbacks.** Quadratic ellipsoids can
+now compile to small second-order cones. The same `max_cone_score` may
+therefore compile atoms that previously used cuts. Pin `formulation="sdp"`
+on each quadratic atom to reproduce the original SDP. Disabling batching
+alone still permits spectral compilation.
+
+| Quadratic template | Score for dimension `d` | At `d=8` | At `d=10` |
+| --- | --- | ---: | ---: |
+| Original SDP | `(d + 1)**3 + 1` | 730 | 1,332 |
+| Spectral SOCP | `10*d + 2` | 82 | 102 |
+| Unit-ball SDP | `(d + 1)**3 + d + 1` | 738 | 1,342 |
+
+For example, Halm's hybrid benchmark used a cap of 730 to compile groups
+through dimension eight. On its spectral groups, 82 restores that split.
+If the intent is a dimension cutoff across formulations, use a callback.
+This example assumes a model of quadratic ellipsoid atoms only.
+
+```python
+from residopt import ResidualCompiler, Strategy, StrategyDecision
+
+def through_eight(description, context):
+    d = description.certificate.metadata["uncertainty_dimension"]
+    return StrategyDecision(
+        Strategy.COMPILE if d <= 8 else Strategy.ORACLE,
+        "compile quadratic groups through dimension eight",
+        description.cost.cone_score,
+        description.oracle_cost.score,
+    )
+
+compiler = ResidualCompiler(strategy_selector=through_eight)
+```
+
+The callback controls the initial plan. Certificate restrictions and hard
+cone limits still apply. Recovery can promote eligible deferred atoms if
+the master is unbounded. See [verified solves](#verified-solves) below.
 
 Supported constraints and strategies
 ------------------------------------
@@ -196,8 +236,8 @@ atom via replacement does not change an already compiled CVXPY model.
 Ellipsoid oracles lazily cache the factorization of `C / rho`. Each query
 forms `S @ x + s0` before applying the transpose solve and uses compensated
 summation for rows with substantial cancellation. Quadratic oracles also cache
-the transformed Hessian and its eigendecomposition. The first spectral
-compilation or oracle call prepares this data. It is reused
+the transformed Hessian and its eigendecomposition. Spectral and unit-ball
+SDP compilation share this cache with the oracle. It is reused
 across decision values, tolerance refinements, and repeated solves. Replacement,
 copying, and deserialization create fresh caches. Every call still computes a
 fresh scenario and residual bound. `OracleResult` copies scalar bounds and
@@ -250,11 +290,14 @@ formulation. Standalone `atom.describe()` and `atom.compile(x)` use the
 single-atom rule. Set `ResidualCompiler(batch_spectral=False)` to use that
 rule throughout and emit each constraint separately.
 
-**Review existing cone limits.** The spectral score is `10*d + 2` for
-`d` three-dimensional cones, `d` linking equalities and two inequalities.
-The SDP score is `(d + 1)**3 + 1`. A limit of 730 admits a spectral atom
-of dimension 64. Use `formulation="sdp"` to reproduce the 0.2.0 formulation.
-See the [derivation, checks and benchmarks](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/spectral/README.md).
+When the geometry fails the scale check, automatic selection uses the
+`unit_ball_quadratic_ellipsoid_sdp` template. It avoids forming the
+Gram matrix of the shape, which squares its condition number. The
+original SDP remains the default for small isolated atoms and for large
+coefficients when the geometry passes. The selector uses the score rule
+for the unit-ball SDP because its linking equations change the cost.
+Extreme scaling can still cause solver or verification failures.
+See the [derivation and numerical checks](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/spectral/README.md).
 
 ### Calibrated selector for repeated solves
 
@@ -335,36 +378,21 @@ Otherwise the selector falls back to the packaged estimates or score rule.
 Choose a profile for your update pattern, solver options and hardware.
 ResidOpt does not infer future parameter changes or run calibration implicitly.
 
-On five held-out Halm networks the local profile chose compilation for two
-fits and retained cuts for 30 small updates. For those 30 fits the median
-fell from 409 ms with compilation to 152 ms. With larger updates the
-selector kept compilation and took 411 ms against 391 ms for cuts.
+### Benchmark results
 
-### Evidence for mixed models
+Batching reduced the sum of median times from **0.701 s to 0.651 s** on
+16 mixed workloads. On five held-out Halm networks the local profile
+selected cuts for 30 small updates, taking **152 ms** against **409 ms**
+for compilation. With larger updates it kept compilation and took 411 ms
+against 391 ms for cuts. These measurements include setup and verification.
+Local calibration costs are separate.
 
-In the [batching comparison](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/batching/README.md),
-batching reduced the sum of median times from **0.701 s** to **0.651 s**
-across the same 16 mixed workloads. Screened selection took **0.518 s**.
-The earlier formulation comparison below used individual constraints.
-
-On 16 mixed workloads, the sum of median times was **0.712 s** for full
-spectral compilation, **7.073 s** for full SDP compilation and **1.280 s**
-for retained cuts. Cuts beat full spectral compilation on eight workloads.
-The unscreened calibrated selector chose full compilation throughout.
-With nominal screening it took **0.541 s**. These measurements include
-setup, screening when enabled, and verification.
-
-The [0.2.0 mixed-workload benchmark](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/mixed/README.md)
-compares six strategies on 16 unseen synthetic problems, each with LP, SOCP
-and SDP rewrites available. With screening enabled, the calibrated selector
-reduced the sum of median workload times by 12% against a screened size
-rule. It beat both full compilation and lazy cuts on 10 of 16 problems,
-but took 4.32 times as long as lazy cuts on its worst miss. These results
-are specific to the workloads and solver tested. Calibration remains opt-in.
+The [benchmark guide](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/README.md)
+compares the current results with the earlier individual SOCP and 0.2.0
+SDP studies. To reproduce the mixed comparison, run the following command
+with a fresh output directory.
 
 ```bash
-uv run python benchmarks/mixed_workloads.py --output tmp/benchmarks/mixed
-uv run python benchmarks/mixed_workloads.py --compare-formulations --output tmp/benchmarks/spectral-mixed
 uv run python benchmarks/mixed_workloads.py --compare-batching --output tmp/benchmarks/batched-mixed
 ```
 

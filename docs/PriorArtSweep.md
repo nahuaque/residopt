@@ -1,6 +1,6 @@
 # Residual compilation and related work
 
-Updated December 13, 2026 for residopt 0.2.0.
+Updated December 13, 2026 for residopt 0.3.0.
 
 ## What the compiler contributes
 
@@ -57,7 +57,12 @@ Some suite splits share base problems, and the timing omitted some cut setup.
 The [December validation](benchmark_validation/README.md) separates base
 problems and charges complete workload costs.
 
-The [mixed study](benchmark_validation/mixed/README.md) compares individual
+The [0.3.0 batching study](benchmark_validation/batching/README.md) measures
+assembly cost with the spectral formulation held fixed and tests a local
+timing profile on repeated fits. Its packaged selector and the default
+rule made identical choices on the reserved quadratic comparisons.
+
+The [0.2.0 mixed study](benchmark_validation/mixed/README.md) compares individual
 atom decisions against full compilation, lazy cuts and a size rule, with
 screening measured separately. Each of its 16 synthetic problems has exact
 rewrites available throughout. The timings measure planning and enforcement

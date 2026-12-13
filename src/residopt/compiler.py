@@ -95,7 +95,7 @@ def _can_group(atom: RobustAtom) -> bool:
         type(atom) is QuadraticEllipsoidAtom
         and "compile" not in vars(atom)
         and "describe" not in vars(atom)
-        and atom._sdp_reason(grouped=True) is None
+        and atom._quadratic_plan(grouped=True)[0] == _SOCP_TEMPLATE
     )
 
 

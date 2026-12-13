@@ -1005,7 +1005,7 @@ where $A\in\R^{n\times p}$ and $b_i\in\R^{d_i}$. The compiler certificate is
 exact, so \Cref{thm:compiler-soundness} says the projected feasible set in $x$
 is precisely the original robust feasible set.
 
-\section{Quadratic Payloads and S-Lemma SDP Compilation}
+\section{Quadratic Payloads and S-Lemma Compilation}
 \label{sec:s-lemma}
 
 Now let the uncertain-direction payload be quadratic:
@@ -1061,6 +1061,27 @@ for all $b$. This global quadratic nonnegativity is exactly the displayed
 positive semidefinite matrix condition.
 \end{proof}
 
+\begin{remark}[Unit-ball coordinates]
+For square nonsingular $C$, put $A=C/\rho$, $B=A^{-\top}H(a)A^{-1}$
+and $\mu=\lambda\rho^2$. Congruence by $\operatorname{diag}(A^{-1},1)$
+in \Cref{prop:s-lemma} gives the equivalent constraints
+\[
+\mu\geq 0,\qquad A^\top q=s(a),\qquad
+\begin{bmatrix}
+\mu I-B/2 & -q/2\\
+-q^\top/2 & t-r(a)-\mu
+\end{bmatrix}\succeq 0.
+\]
+For fixed $H$, two linear solves produce $B$. The linking equality
+keeps the original affine expression intact. A common power of two
+scales both sides so that the smallest singular value of the scaled
+link lies in $[1,2)$. Writing $2^k A=QR$ for this scale factor and
+$q=Qu$ gives a triangular link $R^\top u=2^k s(a)$ without rotating
+the affine data. This form avoids the squared condition number of
+$A^\top A$. Ill-conditioning in the linear solves can still limit
+numerical accuracy.
+\end{remark}
+
 \begin{remark}[Spectral formulation for a fixed Hessian]
 For fixed $H$ and square nonsingular $C$, the simplified S-lemma
 \citep[Lemma~2.2]{BanjacEtAl2020} gives an exact second-order cone lift.
@@ -1094,10 +1115,11 @@ reformulation.
 \section{Current Prototype: Cost-Modeled Partial Compilation}
 \label{sec:prototype-methodology}
 
-The prototype treats residual compilation as a selective compiler pass rather
-than a template library. For each atom it records a certificate label, estimates
-conic and oracle costs, and chooses among exact compilation, conservative
-envelope emission, relaxation, or oracle exposure.
+For each atom the prototype records the proposed template, certificate
+label and model scope. It then chooses between compiling an eligible
+rewrite and checking the atom with an oracle. The default policy accepts
+exact rewrites and upper envelopes for the original model. Relaxations
+require explicit acceptance of both their label and their modified scope.
 
 The exactness checks are compiler obligations rather than informal semantic
 claims. Residual templates enter through a disciplined grammar that records the
@@ -1217,21 +1239,38 @@ $\mathsf{OracleCost}_i(\delta)$. A simple decision rule is
 \quad\text{and}\quad
 \mathsf{cert}_i\ \text{is acceptable}.
 \]
-Here $\widehat K_i$ estimates the number of oracle calls that would be made for
-atom $i$ at the target outer tolerance. In the prototype, $\widehat K_i$ is
-estimated by the screening step: solve the nominal problem and run one
-pessimization pass to estimate which atoms are near-active before committing to
-full compilation. The benchmark validator treats
-$\mathsf{ConeCost}_i$, $\mathsf{OracleCost}_i$, and $\widehat K_i$ as the
-current calibration surface: a good selector predicts the observed regime
-boundary before running both baselines.
+In version 0.3.0 this comparison applies after certificate, scope and
+cone-size restrictions. The built-in score uses a configured call count
+$\widehat K_i$ (default ten) and a per-call proxy
+$d_i^{2.5}\log(1/\delta)$ with a nominal tolerance (default $10^{-3}$).
+Numerical verification uses the tolerance requested for the solve.
+Optional screening solves the nominal problem once, calls each oracle
+and defers inactive atoms. Screening supplies an active fraction to
+the selector and leaves $\widehat K_i$ unchanged.
 
-For ellipsoidal linear atoms, the SOCP lift adds one cone of dimension $d_i+1$
-and usually dominates an oracle treatment. For quadratic ellipsoidal atoms, the
-SDP lift adds a semidefinite block of size $d_i+1$ per atom.
+The cone score counts scalar equalities and inequalities, squared SOC
+dimensions and cubed semidefinite block sizes. The original quadratic
+SDP scores $(d_i+1)^3+1$. The unit-ball SDP adds $d_i$ equalities.
 The spectral lift uses $d_i$ cones of dimension three, $d_i$ linking
-equalities and two scalar inequalities. The original benchmarks below
-compare the SDP lift with trust-region separation.
+equalities and two scalar inequalities, scoring $10d_i+2$. Automatic
+selection considers the spectral lift from dimension four for isolated
+atoms and from dimension two for compatible groups. Poorly scaled
+geometry triggers the unit-ball SDP. Other coefficient exclusions and
+small dimensions retain the original SDP. The compiler can stack
+selected spectral lifts of different dimensions in CVXPY. Each atom
+retains its own multiplier, bound, certificate and verification check.
+
+An optional calibrated selector estimates elapsed time for compilation
+and retained cuts. For $N$ solves it compares
+$T_{\rm first}+(N-1)T_{\rm later}$ for each plan. The first interval
+includes setup and the later term is a mean per update. By default
+it defers an eligible atom if the predicted compilation time exceeds
+$1.5$ times the predicted time for cuts. Separate fits cover the original
+SDP and the individual and batched spectral policies. The unit-ball SDP
+uses the score rule. A caller can supply paired local timings for a
+matching unscreened spectral model and a representative update pattern.
+These estimates compare whole workloads. Summing them across atoms would
+count the same setup and solves repeatedly.
 
 \subsection{Hybrid master--oracle contract}
 \label{subsec:hybrid-algorithm}
@@ -1425,13 +1464,32 @@ on its worst miss. All rewrites were exact, so these timings cannot isolate
 the effect of certificate restrictions. The repository provides the
 \href{https://github.com/nahuaque/residopt/tree/v0.2.0/docs/benchmark_validation/mixed}{protocol, results and reproduction commands}.
 
-Several limitations remain. The timings use CLARABEL through CVXPY, so solver
-choice and canonicalization overhead are material. The screen can be
-conservative on random SOCP instances, which explains some wall-time prediction
-misses. The instance families are synthetic diagnostics rather than full
-portfolio, regression, or DRO applications. These limitations are reported as
-part of the benchmark record rather than hidden behind a single aggregate
-speedup number.
+\subsection{Spectral batching and repeated solves in version 0.3.0}
+
+With the spectral formulation fixed on the same 16 problems, batching
+reduced the sum of median workload times from 0.701 to 0.651 seconds.
+Retained cuts took 1.260 seconds and screened selection took 0.518.
+Four rotations of these four strategies yielded 1,792 verified solves
+at tolerance $10^{-5}$. Batching beat individual assembly on all 16
+problems and cuts on ten. In a separate holdout of 40 quadratic
+comparisons, the packaged selector and the default score rule made
+identical decisions, choosing the faster plan 38 times.
+
+On synthetic Halm sensor networks, we measured paired local timings
+on three networks per update size and evaluated on five other networks.
+Each had two groups of dimension 64 and 131 decision coordinates.
+Using a step of $10^{-5}$, the selector chose compilation for two fits
+and retained cuts for 30 fits. For 30 fits the median was 152 ms with
+selection and 409 ms with compilation. At step $10^{-3}$ it selected
+compilation, taking 411 ms against 391 ms for cuts. Each fit passed
+verification at $10^{-6}$. The
+\href{https://github.com/nahuaque/residopt/tree/main/docs/benchmark_validation/batching}{protocol and per-network timings}
+separate calibration from evaluation.
+
+The local comparison assumes the update pattern is known and excludes
+the cost of collecting earlier sequences. The timings use CLARABEL through
+CVXPY on a single machine. Solver choice, canonicalization overhead and
+the synthetic instance families limit generalization.
 
 \section{Compiler Workflow}
 \label{sec:workflow}
@@ -1453,10 +1511,10 @@ envelope, or a relaxation, using the language of \Cref{def:certificate}.
 obligations in \Cref{tab:residual-templates} when the compiled residual is
 claimed equal to the original alternation. Otherwise leave the certificate as a
 sound upper envelope or declared relaxation.
-\item \textbf{Choose a strategy.} Use a cost model to decide whether to compile
-the atom, emit a conservative envelope, or expose it to a pessimizing oracle.
 \item \textbf{Screen when useful.} Solve the nominal problem and pessimize once
 over matched atoms to estimate activity before committing to full compilation.
+\item \textbf{Choose a strategy.} Use a cost model to decide whether to compile
+an eligible rewrite or expose the atom to a pessimizing oracle.
 \item \textbf{Return the hybrid contract.} Build or return a master problem
 containing selected conic certificates and cuts from oracle atoms, as in
 \Cref{subsec:hybrid-algorithm}.

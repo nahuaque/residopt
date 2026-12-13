@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import FrozenInstanceError, dataclass, fields
 from functools import cached_property
-from math import fma, fsum, isfinite, ulp
+from math import fma, frexp, fsum, isfinite, ulp
 from typing import Any, Literal, Protocol
 
 import cvxpy as cp
@@ -397,6 +397,7 @@ class BudgetSupportAtom(_AtomMethods):
 
 
 _SDP_TEMPLATE = "s_lemma_quadratic_ellipsoid_sdp"
+_BALL_SDP_TEMPLATE = "unit_ball_quadratic_ellipsoid_sdp"
 _SOCP_TEMPLATE = "spectral_quadratic_ellipsoid_socp"
 
 
@@ -405,8 +406,12 @@ def _quadratic_cost(d: int, template: str) -> CostEstimate:
         return CostEstimate(
             linear_equalities=d, linear_inequalities=2, soc_cones=(3,) * d
         )
-    if template == _SDP_TEMPLATE:
-        return CostEstimate(linear_inequalities=1, psd_blocks=(d + 1,))
+    if template in (_SDP_TEMPLATE, _BALL_SDP_TEMPLATE):
+        return CostEstimate(
+            linear_equalities=d if template == _BALL_SDP_TEMPLATE else 0,
+            linear_inequalities=1,
+            psd_blocks=(d + 1,),
+        )
     raise ValueError("unknown quadratic template")
 
 
@@ -415,7 +420,8 @@ class QuadraticEllipsoidAtom(_EllipsoidMethods):
     """Compile sup_{||C b|| <= rho} .5*b.T*H*b + (S*x+s0).T*b + r.T*x+r0 <= g.T*x+h.
 
     Choose the exact counterpart before applying the compile-or-oracle policy.
-    Auto retains the SDP for small isolated atoms and poorly scaled spectral data.
+    Auto uses a unit-ball SDP for poorly conditioned ellipsoid geometry.
+    Explicit SDP keeps the original coordinates.
     """
 
     atom_id: str
@@ -452,14 +458,16 @@ class QuadraticEllipsoidAtom(_EllipsoidMethods):
         self.r0 = finite_scalar(self.r0, "r0")
         if self.r.shape != self.g.shape:
             raise ValueError("S, r, and g must have the same decision dimension")
-        self._spectral_exclusion = self._spectral_guard(smallest, largest)
-        if self.formulation == "socp" and self._spectral_exclusion:
-            raise ValueError(f"cannot use spectral SOCP: {self._spectral_exclusion}")
+        self._template, self._reason = self._select_template(smallest, largest)
+        if self.formulation == "socp" and self._template != _SOCP_TEMPLATE:
+            raise ValueError(f"cannot use spectral SOCP: {self._reason}")
+        if self._template == _BALL_SDP_TEMPLATE:
+            self._link_shift = 1 - frexp(smallest / self.rho)[1]
         self._freeze_data()
 
-    def _spectral_guard(self, smallest: float, largest: float) -> str | None:
+    def _select_template(self, smallest: float, largest: float) -> tuple[str, str]:
         if self.formulation == "sdp":
-            return "explicit SDP"
+            return _SDP_TEMPLATE, "explicit SDP"
         d = self.uncertainty_dimension
         # A = C/rho. Screen large amplification in the two solves for H
         # and large affine coefficients before constructing any cone model.
@@ -469,7 +477,7 @@ class QuadraticEllipsoidAtom(_EllipsoidMethods):
         amplification = max(scale, inverse, largest / smallest, 1.0)
         limit = 1.0 / np.sqrt(d * np.finfo(float).eps)
         if amplification * amplification > limit:
-            return "poorly scaled or ill-conditioned ellipsoid"
+            return _BALL_SDP_TEMPLATE, "poorly scaled or ill-conditioned ellipsoid"
         if (
             max(
                 float(np.max(np.abs(self.H))) * inverse * inverse,
@@ -478,66 +486,91 @@ class QuadraticEllipsoidAtom(_EllipsoidMethods):
             )
             > limit
         ):
-            return "large quadratic or affine coefficients"
-        return None
+            return _SDP_TEMPLATE, "large quadratic or affine coefficients"
+        return _SOCP_TEMPLATE, "spectral reduction"
 
     @cached_property
     def _quadratic_ball(self) -> PreparedQuadraticBall:
         left = lu_solve(self._ellipsoid_factor, self.H, trans=1)
         H_ball = lu_solve(self._ellipsoid_factor, left.T, trans=1).T
+        if self.H.any() and not H_ball.any():
+            raise ValueError("unrepresentable unit-ball Hessian")
         return PreparedQuadraticBall(H_ball)
 
     @property
     def uncertainty_dimension(self) -> int:
         return int(self.C.shape[0])
 
-    def _sdp_reason(self, *, grouped: bool) -> str | None:
-        if self._spectral_exclusion:
-            return self._spectral_exclusion
-        minimum = 2 if grouped else 4
-        if self.formulation == "auto" and self.uncertainty_dimension < minimum:
-            return "small uncertainty dimension"
-        return None
+    def _quadratic_plan(self, *, grouped: bool) -> tuple[str, str]:
+        if (
+            self.formulation == "auto"
+            and self._template == _SOCP_TEMPLATE
+            and self.uncertainty_dimension < 4
+        ):
+            if grouped and self.uncertainty_dimension >= 2:
+                return _SOCP_TEMPLATE, "grouped spectral reduction"
+            return _SDP_TEMPLATE, "small uncertainty dimension"
+        return self._template, self._reason
 
     def describe(self) -> AtomDescription:
         return self._describe_quadratic(grouped=False)
 
     def _describe_quadratic(self, *, grouped: bool) -> AtomDescription:
-        reason = self._sdp_reason(grouped=grouped)
-        spectral = reason is None
-        template = _SOCP_TEMPLATE if spectral else _SDP_TEMPLATE
+        template, reason = self._quadratic_plan(grouped=grouped)
         return self._description(
             _quadratic_cost(self.uncertainty_dimension, template),
             template,
-            "SOCP" if spectral else "SDP",
+            "SOCP" if template == _SOCP_TEMPLATE else "SDP",
             "single ellipsoidal quadratic constraint with C.T C positive definite and rho > 0",
             rho=self.rho,
             formulation=self.formulation,
-            formulation_reason=reason
-            or (
-                "grouped spectral reduction"
-                if grouped and self._sdp_reason(grouped=False)
-                else "spectral reduction"
-            ),
+            formulation_reason=reason,
         )
 
     def compile(self, x: cp.Expression) -> CompiledAtom:
         self.validate_x(x)
         d = self.uncertainty_dimension
-        if self._sdp_reason(grouped=False) is None:
+        template, _ = self._quadratic_plan(grouped=False)
+        if template == _SOCP_TEMPLATE:
             return self._compiled(*_spectral_batch([self], x))
         lam = cp.Variable(nonneg=True, name=f"{self.atom_id}_lambda")
-        with np.errstate(over="raise", under="raise", invalid="raise"):
-            gram = self._unit_shape.T @ self._unit_shape
-        top_left = lam * gram - 0.5 * self.H
-        top_right = -0.5 * cp.reshape(self.S @ x + self.s0, (d, 1), order="C")
+        variables = {lam.name(): lam}
+        constraints = []
+        if template == _BALL_SDP_TEMPLATE:
+            # Congruence by diag(A^-1, 1) avoids squaring the condition
+            # number in A.T @ A. Keep Sx + s0 together in the link to q.
+            u = cp.Variable(d, name=f"{self.atom_id}_u")
+            variables[u.name()] = u
+            linear, link = self._ball_link(u, x)
+            constraints.append(link)
+            top_left = lam * np.eye(d) - 0.5 * self._quadratic_ball.H
+        else:
+            with np.errstate(over="raise", under="raise", invalid="raise"):
+                gram = self._unit_shape.T @ self._unit_shape
+            linear = self.S @ x + self.s0
+            top_left = lam * gram - 0.5 * self.H
+        top_right = -0.5 * cp.reshape(linear, (d, 1), order="C")
         bottom_right = cp.reshape(
             (self.g - self.r) @ x + self.h - self.r0 - lam,
             (1, 1),
             order="C",
         )
         lmi = cp.bmat([[top_left, top_right], [top_right.T, bottom_right]])
-        return self._compiled([lmi >> 0], {lam.name(): lam})
+        constraints.append(lmi >> 0)
+        return self._compiled(constraints, variables)
+
+    def _ball_link(
+        self, u: cp.Variable, x: cp.Expression
+    ) -> tuple[cp.Expression, cp.Constraint]:
+        # A common binary shift puts the smallest singular value in [1, 2).
+        # With scaled A = Q R, use q = Q u to give the solver a triangular
+        # link. Only the shape changes basis, keeping Sx + s0 intact.
+        with np.errstate(over="raise", under="raise", invalid="raise"):
+            shape = np.ldexp(self._unit_shape, self._link_shift)
+            slopes = np.ldexp(self.S, self._link_shift)
+            offset = np.ldexp(self.s0, self._link_shift)
+        Q, R = np.linalg.qr(shape)
+        return Q @ u, R.T @ u == slopes @ x + offset
 
     def oracle(self, x_value: Any, *, tolerance: float = 1e-8) -> OracleResult:
         x = decision_value(x_value, len(self.g))

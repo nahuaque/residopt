@@ -1,19 +1,35 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (unreleased)
+
+### Upgrading from 0.2.0
+
+- Review `max_cone_score` and callbacks that inspect PSD blocks or template
+  names. A limit of 730 admitted the original SDP through dimension eight.
+  The new spectral score is `10*d + 2`, so even dimension 64 fits. For
+  spectral atoms, 82 admits dimensions through eight. For a fixed dimension
+  cutoff across formulations, see the [selector example](README.md#upgrading-from-020).
+- Pin `QuadraticEllipsoidAtom(..., formulation="sdp")` to reproduce the
+  original SDP and its score. `ResidualCompiler(batch_spectral=False)`
+  disables grouping and keeps the single-atom dimension rule. It still
+  allows spectral compilation.
+
+### Quadratic ellipsoids and repeated solves
 
 - Quadratic ellipsoids now default to an exact spectral SOCP from uncertainty
-  dimension four when the scale check passes. Set `formulation="sdp"` to
-  reproduce the previous rewrite or `"socp"` to require spectral emission
-  when compiled. Both use the original-atom verifier.
-- Revisit `max_cone_score` and callbacks that depend on PSD blocks. Spectral
-  atoms score `10*d + 2` and have their own certificate template. The opt-in
-  calibrated selector uses separate SOCP and SDP timing profiles.
+  dimension four when the scale check passes. Use `formulation="socp"` to
+  require this rewrite when compiled. It rejects unsafe scales.
+- For poorly scaled ellipsoid geometry, automatic selection uses a unit-ball
+  SDP with `d` linking equalities. Its score is `(d + 1)**3 + d + 1`.
+  This fixes a solver failure on a rotated eight-dimensional ellipsoid.
+  All formulations retain the original-atom verification step.
 - The compiler batches compatible spectral constraints by default, including
   different dimensions. Automatic selection now considers dimensions two
   and three in groups. Inspect `model.spectral_batches` or pass
   `ResidualCompiler(batch_spectral=False)` for individual assembly.
-- `CalibratedSelector` accounts for batching and accepts a local
+- `CalibratedSelector` uses separate timing profiles for individual SOCPs,
+  batched SOCPs and the original SDP. It applies the score heuristic to the
+  unit-ball SDP. It also accepts a local
   `SpectralProfile` for repeated unscreened workloads. Measure paired
   sequences with representative updates as in `examples/repeated_spectral.py`.
 

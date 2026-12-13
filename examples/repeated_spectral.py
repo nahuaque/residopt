@@ -58,6 +58,10 @@ def measure(targets, reverse):
         model, values, timing = run(targets, max_cone_score=cap)
         if model.is_fully_compiled != (cap is None):
             raise RuntimeError("Unexpected calibration plan")
+        if cap is None and model.spectral_batches != (("bound0", "bound1"),):
+            raise RuntimeError("Expected one spectral batch")
+        if cap == 0 and not model.solve_report.cuts_retained:
+            raise RuntimeError("Expected retained scenario cuts")
         samples[cap] = values, timing
     np.testing.assert_allclose(samples[None][0], samples[0][0], atol=1e-5, rtol=0)
     return WorkloadEstimate(len(targets), *samples[None][1], *samples[0][1])
@@ -80,6 +84,8 @@ def main():
     for count in (2, 20):
         model, values, _ = run(targets(1.0)[:count], strategy_selector=selector)
         np.testing.assert_allclose(values, 1, atol=1e-5, rtol=0)
+        if any(d.workload_estimate is None for d in model.decisions):
+            raise RuntimeError("The local timing profile did not match")
         print(model.decisions[0].reason)
         print("Selected", model.decisions[0].strategy.value)
 

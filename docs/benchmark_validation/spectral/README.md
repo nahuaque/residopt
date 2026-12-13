@@ -26,13 +26,14 @@ The spectral counterpart uses the following constraints.
 The cones enforce mᵢ,wᵢ ≥ 0 and 4mᵢwᵢ ≥ zᵢ². A zero margin forces zᵢ = 0.
 Positive margins allow elimination of the weights by the Schur complement.
 This covers repeated eigenvalues, indefinite Hessians and concave interior
-maxima. The implementation uses one vectorized cone constraint per atom.
+maxima. This study used one vectorized cone constraint per atom. The
+current default stacks compatible atoms in a single vectorized constraint.
 
 The equality keeps the original affine term together. Computing transformed
 coefficients separately can give 0.5 in place of 2/3 on the cancellation
 regression in [the tests](../../../tests/test_spectral_ellipsoid.py).
-The automatic policy keeps the SDP for d < 4 and screens the scales before
-planning. With L = 1/√(d ε) for double precision ε, it rejects the spectral
+Automatic selection considers d ≥ 4 in isolation and d ≥ 2 for groups of
+compatible candidates. With L = 1/√(d ε) for double precision ε, it rejects the spectral
 path if any of the following exceed L.
 
 - The squares of the spectral norms of A and its inverse, or the squared
@@ -48,6 +49,38 @@ remain visible. The compiler never silently changes a selected formulation
 after applying the cone cap. Spectral compilation shares its factorization
 and eigenpairs with the oracle. Every verified solve checks all original
 atoms and the master constraints.
+
+## Unit-ball SDP fallback
+
+If the shape fails the first scale test, automatic selection in 0.3.0
+uses the `unit_ball_quadratic_ellipsoid_sdp` template. Forming AᵀA would
+square the condition number. With y = Ab and B = A⁻ᵀ H A⁻¹, the same
+S-lemma certificate instead requires λ ≥ 0, Aᵀq = Sx + s₀ and
+
+```text
+⎡ λI − B/2             −q/2            ⎤
+⎣  −qᵀ/2    (g − r)ᵀx + h − r₀ − λ  ⎦  ⪰ 0.
+```
+
+The compiler obtains B by two linear solves. It multiplies both sides of
+the linking equation by the same power of two to bring the smallest
+singular value of the link into [1, 2). Factoring 2ᵏA = QR and setting
+q = Qu gives a triangular link Rᵀu = 2ᵏ(Sx + s₀). This leaves the
+original affine data in the same basis. The d equalities add d to the
+original SDP score. The compiler checks the resulting score against the
+cap before emission or recovery. The unit-ball template has no fitted
+timings. Explicit `formulation="sdp"` retains the original coordinates,
+as does the automatic fallback for large coefficients alone.
+
+The [regression tests](../../../tests/test_quadratic_formulations.py)
+use a rotated eight-dimensional ellipsoid with objective
+½‖y‖² + y₂ on the unit ball. Its maximum is 1.5. At condition numbers
+4,872 and 5,000 the original SDP failed locally with CLARABEL. Automatic
+selection now verifies 1.5 on both CLARABEL and SCS at those values and
+at 4,870, just below the spectral cutoff. Separate tests check uniform
+scales of 1e-150 and 1e150 and compare 24 mixed-dimension models against
+the original SDP. These checks cover specific inputs. Extremely
+ill-conditioned data can still prevent a reliable solve or oracle bound.
 
 ## Mixed workloads
 

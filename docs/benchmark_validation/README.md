@@ -1,14 +1,37 @@
-# Benchmark validation on unseen problems
+# Benchmark guide
 
-The [batching study](batching/README.md) measures joint CVXPY assembly and
-tests a local timing profile on repeated Halm fits. The
-[spectral study](spectral/README.md) compares individual quadratic SOCPs
-with SDP and retained cuts. The earlier quadratic studies use the SDP.
+## 0.3.0 results
 
-For repeated solves, see the [public compiler selector](selector/README.md)
-and the [standalone wall-time predictor](workloads/README.md). Each has
-separate calibration and holdout workloads. The nine CSVs and results below
-remain the baseline for the original predictor.
+The [batching study](batching/README.md) measures the current compiler
+settings on synthetic problems and Halm sensor networks. Timings include
+setup, screening when enabled, and numerical verification. Each row below
+compares plans on the same inputs with CLARABEL on one machine.
+
+| Workload | Comparison | Result |
+| --- | --- | --- |
+| 16 mixed problems, sum of median times | Individual vs batched spectral compilation | 0.701 s vs 0.651 s. Batching won 16/16. |
+| Same 16 problems | Batched compilation vs retained cuts | 0.651 s vs 1.260 s. Batching won 10/16. Screened selection took 0.518 s. |
+| 40 reserved quadratic comparisons | Packaged selector vs default rule | Both made the same choices, picking the faster plan 38 times. |
+| Halm, 16 small groups, six fits | Individual vs batched SOCP | Median fell from 60.58 to 43.79 ms. |
+| Halm, 30 small updates | Batched compilation vs local selector | 409.47 vs 151.59 ms. The selector retained cuts. |
+| Halm, 30 larger updates | Retained cuts vs local selector | 390.59 vs 411.43 ms. The selector compiled, the faster choice on two of five networks. |
+
+The Halm profiles use separate calibration seeds and assume the caller
+knows the update pattern. Evaluation times exclude this offline expense.
+The [numerical checks](spectral/README.md#unit-ball-sdp-fallback) cover
+the new fallback independently of these timing comparisons.
+
+## Earlier comparisons
+
+| Study | Question |
+| --- | --- |
+| [Individual spectral SOCP](spectral/README.md) | How much does changing the quadratic formulation save with batching disabled? |
+| [0.2.0 mixed models](mixed/README.md) | How does per-atom selection compare with a fixed size threshold using the original SDP? |
+| [0.2.0 selector](selector/README.md) | How well does the original SDP timing model generalize to held-out problems? |
+| [Repeated workloads](workloads/README.md) | How well does the standalone predictor choose between compilation and three cut policies? |
+| [July snapshot](../benchmark_artifacts/README.md) | Which measurements underlie the original paper table? |
+
+## Historical baseline for the standalone predictor
 
 On December 13, 2026 the predictor picked the faster strategy in **38 of 49
 wall-time comparisons** on unseen problems. Those choices cost **32.09% more**
@@ -19,7 +42,7 @@ seconds. Accuracy alone understates the cost of those mistakes.
 The nine summary CSVs in this directory contain the inputs for both splits.
 They cover 34 distinct numerical problems, 176 paired single-solve trials
 and 12 workloads of 50 solves each. All 49 comparisons passed final checks on
-both sides. The production compiler's strategy policy is unchanged.
+both sides. The predictor evaluated here runs separately from the compiler.
 
 | Target and features | Held out | Correct pairs | Fastest total | Excess time | Excess fraction |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -41,7 +64,7 @@ cut for each active atom (6.750 s). It also picked compilation over rebuilding
 cuts from scratch (17.335 s). Core time excludes much of the modeling work,
 so it answers a different question from elapsed time.
 
-## Reproduce the validation
+### Reproduce the validation
 
 Run these commands from the repository root. They use the saved timings and
 write row-level predictions, including the selected time and excess seconds.
@@ -80,7 +103,7 @@ The [July paper snapshot](../benchmark_artifacts/README.md) predates these
 checks and remains separate. Comparing its accuracy to this table would
 conflate the changed timing protocol, solver implementation and validation split.
 
-## Timing protocol
+### Timing protocol
 
 The standalone SOCP and SDP scripts share the `verified-v2` protocol.
 A nominal screen measures an input feature on its own atom copies. Every
@@ -109,7 +132,7 @@ includes screening in its hybrid strategy.
   eligible only if every repetition or workload solve passes on both sides.
   The separate tolerance sweep is excluded from predictor fitting.
 
-## Rerun the measurements
+### Rerun the measurements
 
 These local measurements used macOS arm64, Python 3.13.1, CVXPY 1.9.2,
 Clarabel 0.11.1, NumPy 2.5.0, SciPy 1.18.0 and scikit-learn 1.9.0. Thread-count
