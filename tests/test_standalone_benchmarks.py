@@ -38,6 +38,9 @@ def test_hash_uses_numerical_inputs_and_ignores_cache_and_policy(module):
     atom, *others = instance.atoms
     atom.oracle(np.zeros(len(atom.g)))
     renamed = replace(atom, atom_id="different", oracle_calls_estimate=123)
+    if module is quadratic:
+        assert atom.formulation == "sdp"
+        renamed = replace(renamed, formulation="socp")
     alternate = replace(
         instance, atoms=(renamed, *others), A=np.asfortranarray(instance.A)
     )

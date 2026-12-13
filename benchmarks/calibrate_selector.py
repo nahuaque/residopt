@@ -14,6 +14,7 @@ from statistics import median
 import numpy as np
 
 from residopt import CalibratedSelector, StrategyContext
+from residopt.atoms import _SDP_TEMPLATE, _SOCP_TEMPLATE
 from residopt.calibrated import _estimate, _features, _in_profile
 
 if __package__:
@@ -90,6 +91,7 @@ ARMS = (
     ("hybrid", "screened_oracle", "screened_calibrated"),
 )
 TOLERANCES = (1e-5, 1e-6)
+TEMPLATES = {"sdp": _SDP_TEMPLATE, "socp": _SOCP_TEMPLATE}
 
 
 def cases(split):
@@ -138,7 +140,7 @@ def check_splits():
             seen.add(fingerprint)
 
 
-def measure(split, tolerance):
+def measure(split, tolerance, formulation="sdp"):
     selector = CalibratedSelector() if split == "holdout" else None
     rows = []
     for case, size in cases(split):
@@ -158,6 +160,7 @@ def measure(split, tolerance):
                         solver="CLARABEL",
                         tolerance=tolerance,
                         selector=selector if strategy == group[2] else None,
+                        formulation=formulation,
                     )
                     row.update(base_problem_id=fingerprint, solver="CLARABEL")
                     rows.append(row)
@@ -218,6 +221,7 @@ def _summarize_arm(runs, name, compiled_count, split):
 
 def paired_rows(rows, split):
     """Match complete, verified trials before computing any timing labels."""
+    formulation = _single_formulation(rows)
     groups = defaultdict(dict)
     for row in rows:
         key = (row["case"], row["robust_tolerance"])
@@ -227,7 +231,9 @@ def paired_rows(rows, split):
         groups[key][index] = row
     paired = []
     for case, size in cases(split):
-        fingerprint = problem_id(*bench.instance_data(case, size))
+        specifications, targets = bench.instance_data(case, size)
+        fingerprint = problem_id(specifications, targets)
+        count = sum(f == "quadratic" for f, _ in specifications)
         for tolerance in TOLERANCES:
             trials = groups.pop((case.name, tolerance), {})
             reference = trials.get(("default", 0))
@@ -244,6 +250,7 @@ def paired_rows(rows, split):
                     raise ValueError("missing or unexpected nominal activity")
                 workload = dict(
                     case=case.name,
+                    formulation=formulation,
                     base_problem_id=fingerprint,
                     family=case.family,
                     solver="CLARABEL",
@@ -264,6 +271,11 @@ def paired_rows(rows, split):
                     runs = [trials.pop((arm, i)) for i in range(repeats)]
                     for row in runs:
                         _verify(row)
+                        if (
+                            row["quadratic_templates"]
+                            != [TEMPLATES[formulation]] * count
+                        ):
+                            raise ValueError("unexpected quadratic template")
                         if any(row[k] != v for k, v in workload.items()):
                             raise ValueError("inconsistent workload data")
                     result.update(_summarize_arm(runs, name, compiled_count, split))
@@ -304,8 +316,17 @@ def context(row):
     )
 
 
+def _single_formulation(rows):
+    # Historical 0.2.0 data predates the formulation column and used only SDP.
+    names = {row.get("formulation", "sdp") for row in rows}
+    if len(names) != 1 or not names.issubset(TEMPLATES):
+        raise ValueError("expected measurements for a single quadratic formulation")
+    return names.pop()
+
+
 def fit(rows):
     """Fit standardized log-time ridge models with an unpenalized intercept."""
+    _single_formulation(rows)
     inputs, times = [], []
     keys = set()
     for r in rows:
@@ -410,6 +431,7 @@ def holdout_metrics(rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--split", choices=("calibration", "holdout"), required=True)
+    parser.add_argument("--formulation", choices=tuple(TEMPLATES), default="sdp")
     parser.add_argument(
         "--output",
         type=Path,
@@ -422,7 +444,7 @@ def main():
     check_splits()
     rows = []
     for tolerance in TOLERANCES:
-        rows.extend(measure(args.split, tolerance))
+        rows.extend(measure(args.split, tolerance, args.formulation))
     args.output.parent.mkdir(exist_ok=True, parents=True)
     args.output.with_suffix(".json").write_text(
         json.dumps(

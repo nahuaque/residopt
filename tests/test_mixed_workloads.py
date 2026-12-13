@@ -44,10 +44,34 @@ def test_published_mixed_workloads():
     ) == pytest.approx(4.32, abs=0.005)
 
 
-def test_rotations_require_complete_verified_trials():
+def test_spectral_mixed_study_has_independent_verified_comparisons():
+    path = Path(__file__).resolve().parents[1] / "docs/benchmark_validation/spectral"
+    with (path / "mixed.csv").open() as f:
+        rows = list(csv.DictReader(f))
+    seen = set()
+    for split in ("calibration", "holdout"):
+        with (path / f"{split}.csv").open() as f:
+            seen.update(r["base_problem_id"] for r in csv.DictReader(f))
+    for (case, size), row in zip(mixed.cases(), rows, strict=True):
+        assert row["base_problem_id"] and row["base_problem_id"] not in seen
+        seen.add(row["base_problem_id"])
+        assert int(row["seed"]) == case.seed
+        assert int(row["verified_solves"]) == 25 * size
+        assert float(row["max_upper_bound"]) <= mixed.TOLERANCE
+        assert float(row["max_objective_gap"]) <= 10 * mixed.TOLERANCE
+        assert int(row["spectral_compiled"]) == int(row["full_compiled"]) == case.m
+        assert int(row["lazy_compiled"]) == 0
+    totals = [
+        sum(float(r[name]) for r in rows) for name in mixed.formulation_strategies()
+    ]
+    assert totals == pytest.approx([7.073, 0.712, 1.280, 0.706, 0.541], abs=0.0005)
+
+
+@pytest.mark.parametrize("compare", [False, True])
+def test_rotations_require_complete_verified_trials(compare):
     case = mixed.bench.Case("tiny", "mixed", 2, 4, 3, 2401)
     specs, targets = mixed.bench.instance_data(case, 2)
-    arms = mixed.strategies(0)
+    arms = mixed.formulation_strategies() if compare else mixed.strategies(0)
     trials = mixed.measure(case, specs, targets, arms)
 
     def summarize(runs):
@@ -56,8 +80,11 @@ def test_rotations_require_complete_verified_trials():
         )
 
     result = summarize(trials)
-    assert result["verified_solves"] == 72
-    assert result["size_compiled"] == 0
+    assert result["verified_solves"] == 2 * len(arms) ** 2
+    if compare:
+        assert result["spectral_compiled"] == 3
+    else:
+        assert result["size_compiled"] == 0
     assert result["full_compiled"] == 3
     with pytest.raises(ValueError, match="rotation"):
         summarize(trials[:-1])
@@ -65,3 +92,5 @@ def test_rotations_require_complete_verified_trials():
         summarize([*trials[:-1], dict(trials[-1], max_objective_gap=1)])
     with pytest.raises(ValueError, match="unverified"):
         summarize([*trials[:-1], dict(trials[-1], verified=False)])
+    with pytest.raises(ValueError, match="template"):
+        summarize([*trials[:-1], dict(trials[-1], quadratic_templates=[])])

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import FrozenInstanceError, dataclass, fields
 from functools import cached_property
 from math import fma, fsum, isfinite, ulp
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import cvxpy as cp
 import numpy as np
@@ -59,13 +59,16 @@ class RobustAtom(Protocol):
     def scenario_cut(self, x: cp.Expression, point: Any) -> Any: ...
 
 
-def _ellipsoid_shape(value: Any) -> np.ndarray:
+def _ellipsoid_shape(value: Any) -> tuple[np.ndarray, float, float]:
     matrix = finite_array(value, "C", 2)
     if matrix.shape[0] != matrix.shape[1]:
         raise ValueError("C must be square")
-    if np.linalg.matrix_rank(matrix) != matrix.shape[0]:
+    # Keep the extreme singular values from the numerical rank check for
+    # formulation planning. No second factorization is needed in describe().
+    singular = np.linalg.svd(matrix, compute_uv=False)
+    if singular[-1] <= singular[0] * (matrix.shape[0] * np.finfo(float).eps):
         raise ValueError("C must be nonsingular")
-    return matrix
+    return matrix, float(singular[-1]), float(singular[0])
 
 
 def _dot_terms(row: np.ndarray, x: np.ndarray):
@@ -273,7 +276,7 @@ class EllipsoidSupportAtom(_EllipsoidMethods):
     oracle_tolerance: float = 1e-3
 
     def __post_init__(self) -> None:
-        self.C = _ellipsoid_shape(self.C)
+        self.C, _, _ = _ellipsoid_shape(self.C)
         self.rho = positive_scalar(self.rho, "rho")
         self._validate_common()
         self._freeze_data()
@@ -392,9 +395,27 @@ class BudgetSupportAtom(_AtomMethods):
         return point @ (self.S @ x + self.s0) <= self.g @ x + self.h
 
 
+_SDP_TEMPLATE = "s_lemma_quadratic_ellipsoid_sdp"
+_SOCP_TEMPLATE = "spectral_quadratic_ellipsoid_socp"
+
+
+def _quadratic_cost(d: int, template: str) -> CostEstimate:
+    if template == _SOCP_TEMPLATE:
+        return CostEstimate(
+            linear_equalities=d, linear_inequalities=2, soc_cones=(3,) * d
+        )
+    if template == _SDP_TEMPLATE:
+        return CostEstimate(linear_inequalities=1, psd_blocks=(d + 1,))
+    raise ValueError("unknown quadratic template")
+
+
 @dataclass
 class QuadraticEllipsoidAtom(_EllipsoidMethods):
-    """Compile sup_{||C b|| <= rho} .5*b.T*H*b + (S*x+s0).T*b + r.T*x+r0 <= g.T*x+h."""
+    """Compile sup_{||C b|| <= rho} .5*b.T*H*b + (S*x+s0).T*b + r.T*x+r0 <= g.T*x+h.
+
+    Choose the exact counterpart before applying the compile-or-oracle policy.
+    Auto retains the SDP for small dimensions and poorly scaled spectral data.
+    """
 
     atom_id: str
     C: Any
@@ -408,9 +429,16 @@ class QuadraticEllipsoidAtom(_EllipsoidMethods):
     h: float
     oracle_calls_estimate: int = 10
     oracle_tolerance: float = 1e-3
+    formulation: Literal["auto", "sdp", "socp"] = "auto"
 
     def __post_init__(self) -> None:
-        self.C = _ellipsoid_shape(self.C)
+        if not isinstance(self.formulation, str) or self.formulation not in (
+            "auto",
+            "sdp",
+            "socp",
+        ):
+            raise ValueError("formulation must be 'auto', 'sdp' or 'socp'")
+        self.C, smallest, largest = _ellipsoid_shape(self.C)
         self.rho = positive_scalar(self.rho, "rho")
         self._validate_common()
         self.H = finite_array(self.H, "H", 2)
@@ -423,7 +451,36 @@ class QuadraticEllipsoidAtom(_EllipsoidMethods):
         self.r0 = finite_scalar(self.r0, "r0")
         if self.r.shape != self.g.shape:
             raise ValueError("S, r, and g must have the same decision dimension")
+        self._spectral_exclusion = self._spectral_guard(smallest, largest)
+        if self.formulation == "socp" and self._spectral_exclusion:
+            raise ValueError(f"cannot use spectral SOCP: {self._spectral_exclusion}")
         self._freeze_data()
+
+    def _spectral_guard(self, smallest: float, largest: float) -> str | None:
+        if self.formulation == "sdp":
+            return "explicit SDP"
+        d = self.uncertainty_dimension
+        if self.formulation == "auto" and d < 4:
+            return "small uncertainty dimension"
+        # A = C/rho. Screen large amplification in the two solves for H
+        # and large affine coefficients before constructing any cone model.
+        # This is a conservative scale heuristic, not a feasibility check.
+        scale = largest / self.rho
+        inverse = self.rho / smallest
+        amplification = max(scale, inverse, largest / smallest, 1.0)
+        limit = 1.0 / np.sqrt(d * np.finfo(float).eps)
+        if amplification * amplification > limit:
+            return "poorly scaled or ill-conditioned ellipsoid"
+        if (
+            max(
+                float(np.max(np.abs(self.H))) * inverse * inverse,
+                float(np.max(np.abs(self.S))) * max(1.0, inverse),
+                float(np.max(np.abs(self.s0))) * max(1.0, inverse),
+            )
+            > limit
+        ):
+            return "large quadratic or affine coefficients"
+        return None
 
     @cached_property
     def _quadratic_ball(self) -> PreparedQuadraticBall:
@@ -436,20 +493,36 @@ class QuadraticEllipsoidAtom(_EllipsoidMethods):
         return int(self.C.shape[0])
 
     def describe(self) -> AtomDescription:
+        spectral = self._spectral_exclusion is None
+        template = _SOCP_TEMPLATE if spectral else _SDP_TEMPLATE
         return self._description(
-            CostEstimate(
-                linear_inequalities=1, psd_blocks=(self.uncertainty_dimension + 1,)
-            ),
-            "s_lemma_quadratic_ellipsoid_sdp",
-            "SDP",
+            _quadratic_cost(self.uncertainty_dimension, template),
+            template,
+            "SOCP" if spectral else "SDP",
             "single ellipsoidal quadratic constraint with C.T C positive definite and rho > 0",
             rho=self.rho,
+            formulation=self.formulation,
+            formulation_reason=self._spectral_exclusion or "spectral reduction",
         )
 
     def compile(self, x: cp.Expression) -> CompiledAtom:
         self.validate_x(x)
         d = self.uncertainty_dimension
         lam = cp.Variable(nonneg=True, name=f"{self.atom_id}_lambda")
+        if self._spectral_exclusion is None:
+            ball = self._quadratic_ball
+            z = cp.Variable(d, name=f"{self.atom_id}_rotated")
+            w = cp.Variable(d, name=f"{self.atom_id}_weights")
+            margin = lam - 0.5 * ball.eigenvalues
+            # Link z = U.T A^-T (S x + s0) without separately rounding
+            # transformed S and s0. Each cone enforces 4 margin_i w_i >= z_i²
+            # and both factors nonnegative, including zero margins.
+            constraints = [
+                (self._unit_shape.T @ ball.basis) @ z == self.S @ x + self.s0,
+                cp.SOC(margin + w, cp.vstack([z, margin - w]), axis=0),
+                lam + cp.sum(w) <= (self.g - self.r) @ x + self.h - self.r0,
+            ]
+            return self._compiled(constraints, {v.name(): v for v in (lam, z, w)})
         with np.errstate(over="raise", under="raise", invalid="raise"):
             gram = self._unit_shape.T @ self._unit_shape
         top_left = lam * gram - 0.5 * self.H

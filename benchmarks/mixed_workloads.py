@@ -55,12 +55,22 @@ def strategies(limit):
     # The harness's two calibrated paths accept any selector callback.
     selector = CalibratedSelector()
     return {
-        "full": ("full", None),
-        "lazy": ("oracle", None),
-        "size": ("calibrated", size_rule),
-        "selected": ("calibrated", selector),
-        "screen_size": ("screened_calibrated", size_rule),
-        "screen_selected": ("screened_calibrated", selector),
+        "full": ("full", None, "sdp"),
+        "lazy": ("oracle", None, "sdp"),
+        "size": ("calibrated", size_rule, "sdp"),
+        "selected": ("calibrated", selector, "sdp"),
+        "screen_size": ("screened_calibrated", size_rule, "sdp"),
+        "screen_selected": ("screened_calibrated", selector, "sdp"),
+    }
+
+
+def formulation_strategies():
+    return {
+        "full": ("full", None, "sdp"),
+        "spectral": ("full", None, "socp"),
+        "lazy": ("oracle", None, "socp"),
+        "selected": ("calibrated", CalibratedSelector(), "socp"),
+        "screen_selected": ("screened_calibrated", CalibratedSelector(), "socp"),
     }
 
 
@@ -81,7 +91,7 @@ def measure(case, specs, targets, arms):
     order = list(arms)
     for repeat in range(len(order)):
         for name in order[repeat:] + order[:repeat]:
-            strategy, policy = arms[name]
+            strategy, policy, formulation = arms[name]
             row = bench.run_trial(
                 case,
                 specs,
@@ -91,6 +101,7 @@ def measure(case, specs, targets, arms):
                 solver="CLARABEL",
                 tolerance=TOLERANCE,
                 selector=policy,
+                formulation=formulation,
             )
             row["strategy"] = name
             trials.append(row)
@@ -107,6 +118,11 @@ def summarize(case, size, problem, arms, trials):
         raise ValueError("expected one trial per strategy and rotation")
     for t in trials:
         study._verify(t)
+        formulation = arms[t["strategy"]][2]
+        if t["formulation"] != formulation or t["quadratic_templates"] != [
+            study.TEMPLATES[formulation]
+        ] * (case.m // 3):
+            raise ValueError("unexpected quadratic template")
         if (
             t["case"] != case.name
             or t["workload_size"] != size
@@ -137,7 +153,11 @@ def summarize(case, size, problem, arms, trials):
             raise ValueError("inconsistent plans across repeats")
         result[name] = median(t["total_seconds"] for t in runs)
         result[name + "_compiled"] = counts.pop()
-    if result["full_compiled"] != case.m or result["lazy_compiled"] != 0:
+    if (
+        result["full_compiled"] != case.m
+        or result.get("spectral_compiled", case.m) != case.m
+        or result["lazy_compiled"] != 0
+    ):
         raise ValueError("incorrect reference plans")
     return result
 
@@ -147,10 +167,12 @@ def main():
     parser.add_argument(
         "--output", type=Path, required=True, help="New results directory"
     )
-    out = parser.parse_args().output
+    parser.add_argument("--compare-formulations", action="store_true")
+    args = parser.parse_args()
+    out = args.output
     training = saved("calibration")
-    limit = size_limit(training)
-    arms = strategies(limit)
+    limit = None if args.compare_formulations else size_limit(training)
+    arms = formulation_strategies() if args.compare_formulations else strategies(limit)
     # Regenerate all splits on this machine as well. Hashes of matrix
     # products can differ across BLAS implementations.
     seen = {r["base_problem_id"] for r in training + saved("holdout")}

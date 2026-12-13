@@ -283,6 +283,7 @@ def build_instance(config: BenchmarkConfig) -> QuadraticInstance:
         atoms.append(
             QuadraticEllipsoidAtom(
                 atom_id=f"quadratic_{index}",
+                formulation="sdp",
                 C=np.eye(config.d),
                 rho=config.rho,
                 H=H,
@@ -331,6 +332,7 @@ def build_controlled_active_instance(config: BenchmarkConfig) -> QuadraticInstan
         atoms.append(
             QuadraticEllipsoidAtom(
                 atom_id=f"controlled_quadratic_{index}",
+                formulation="sdp",
                 C=np.eye(config.d),
                 rho=config.rho,
                 H=H,

@@ -663,7 +663,7 @@ Convex dual \\
 Quadratic supremum over $\|Cb\|_2\le\rho$ &
 S-lemma LMI in \Cref{prop:s-lemma} &
 Single quadratic constraint with Slater &
-SDP \\
+SDP, or SOCP for fixed $H$ and invertible $C$ \\
 \bottomrule
 \end{tabular}
 \refstepcounter{table}\label{tab:residual-templates}
@@ -1061,6 +1061,27 @@ for all $b$. This global quadratic nonnegativity is exactly the displayed
 positive semidefinite matrix condition.
 \end{proof}
 
+\begin{remark}[Spectral formulation for a fixed Hessian]
+For fixed $H$ and square nonsingular $C$, the simplified S-lemma
+\citep[Lemma~2.2]{BanjacEtAl2020} gives an exact second-order cone lift.
+Write $A=C/\rho$, $A^{-\top}HA^{-1}=U\operatorname{diag}(\eta)U^\top$
+with $U$ orthogonal, and $\mu=\lambda\rho^2$. Congruence by
+$\operatorname{diag}(A^{-1}U,1)$ makes the leading block diagonal with
+entries $m_i=\mu-\eta_i/2$ and the border $-z/2$, where $A^\top U z=s(a)$.
+The equivalent conditions are
+\[
+\mu\ge0,\qquad
+\|(z_i,m_i-w_i)\|_2\le m_i+w_i\quad(\text{all }i),\qquad
+\mu+\sum_i w_i\le t-r(a).
+\]
+Each cone enforces $m_i,w_i\ge0$ and $4m_iw_i\ge z_i^2$.
+A zero margin forces the corresponding border entry to vanish.
+Eliminating the remaining positive diagonal entries by a Schur complement
+gives precisely the last inequality with minimal feasible weights.
+The implementation links $z$ to the original affine expression and shares
+the eigendecomposition with the verification oracle.
+\end{remark}
+
 \begin{remark}[Where SDP exactness can fail]
 \Cref{prop:s-lemma} is exact for a single ellipsoidal quadratic constraint with
 Slater. Multiple quadratic constraints, nonconvex dependence of $H,s,r$ on the
@@ -1161,14 +1182,13 @@ constraints instead, so the stipulated inner oracle layer is absent.
 \end{proof}
 
 \begin{remark}[Quadratic atoms]
-For the quadratic ellipsoidal atoms in \Cref{prop:s-lemma}, the same accounting
-has SDP rather than SOCP blocks. Evaluating
+For the quadratic ellipsoidal atoms in \Cref{prop:s-lemma}, the accounting
+depends on the chosen formulation. Evaluating
 $\sup_{\|Cb\|_2\le\rho}(r+s^\top b+\frac12b^\top Hb)$ by repeated
 trust-region solves carries an inner tolerance $\delta$ and oracle cost. The
-S-lemma certificate moves that work into one semidefinite block per atom. The
-resulting comparison is again implementation-level: it measures whether the
-inner maximization is compiled into the cone model or exposed as a separate
-oracle.
+S-lemma certificate moves that work into one semidefinite block per atom
+or, for the fixed-Hessian spectral lift, a collection of small second-order
+cones. Each formulation requires its own cost estimate.
 \end{remark}
 
 \begin{remark}[Not a lower bound]
@@ -1208,10 +1228,10 @@ boundary before running both baselines.
 
 For ellipsoidal linear atoms, the SOCP lift adds one cone of dimension $d_i+1$
 and usually dominates an oracle treatment. For quadratic ellipsoidal atoms, the
-S-lemma lift adds a semidefinite block of size $d_i+1$ per atom; at large $m$
-or $d_i$, cutting-plane methods with trust-region oracles may be cheaper. Thus
-the first nontrivial benchmark is not ``compiled versus uncompiled'' in the
-abstract, but the crossover between SDP compilation and oracle exposure.
+SDP lift adds a semidefinite block of size $d_i+1$ per atom.
+The spectral lift uses $d_i$ cones of dimension three, $d_i$ linking
+equalities and two scalar inequalities. The original benchmarks below
+compare the SDP lift with trust-region separation.
 
 \subsection{Hybrid master--oracle contract}
 \label{subsec:hybrid-algorithm}

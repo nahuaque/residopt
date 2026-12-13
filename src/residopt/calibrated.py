@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from math import exp, log, sumprod
 from numbers import Real
 
-from .atoms import AtomDescription
+from .atoms import AtomDescription, _quadratic_cost, _SDP_TEMPLATE, _SOCP_TEMPLATE
 from .certificates import CertificateLabel, Strategy
 from .cost import StrategyContext, StrategyDecision, WorkloadEstimate, _score_strategy
 from .validation import positive_scalar
@@ -52,6 +52,47 @@ _COEFFICIENTS = (
         0.0035931592,
         -0.2338370256,
         0.2711521242,
+    ),
+)
+
+
+_SOCP_COEFFICIENTS = (
+    (
+        -5.8962544365,
+        0.1358464336,
+        0.6349760444,
+        0.1336845098,
+        0.1104819281,
+        0.5403675661,
+        -0.0021426858,
+    ),
+    (
+        -8.2739247303,
+        0.4695947489,
+        0.5347469808,
+        0.3136917678,
+        -0.0662585266,
+        0.465914741,
+        -0.0152148536,
+    ),
+    (
+        -5.3795927062,
+        0.022180624,
+        0.3027200936,
+        0.7438706661,
+        0.2250071809,
+        0.2589292714,
+        -0.0745989259,
+    ),
+    (
+        -9.2238124296,
+        0.3350020671,
+        0.0524398591,
+        2.4206384676,
+        -0.0059513769,
+        -0.0013652168,
+        -0.2307033762,
+        0.2858312643,
     ),
 )
 
@@ -123,12 +164,14 @@ class CalibratedSelector:
         if (
             cert.label is not CertificateLabel.EXACT
             or cert.certified_model != "original"
-            or cert.template != "s_lemma_quadratic_ellipsoid_sdp"
+            or cert.template not in (_SDP_TEMPLATE, _SOCP_TEMPLATE)
             or oracle is None
-            or description.cost.psd_blocks != (oracle.dimension + 1,)
             or not _in_profile(oracle.dimension, context)
+            or description.cost != _quadratic_cost(oracle.dimension, cert.template)
         ):
             return None
+        if cert.template == _SOCP_TEMPLATE:
+            return _estimate(oracle.dimension, context, _SOCP_COEFFICIENTS)
         return _estimate(oracle.dimension, context, _COEFFICIENTS)
 
     def __call__(
@@ -150,7 +193,8 @@ class CalibratedSelector:
             else Strategy.COMPILE
         )
         reason = (
-            f"calibrated {context.solver} for {context.expected_resolves} solves "
+            f"calibrated {context.solver} {description.certificate.output} for "
+            f"{context.expected_resolves} solves "
             f"at tolerance {context.robust_tolerance:g} with all cuts retained, "
             f"estimated compile {compiled:.6g}s vs oracle {deferred:.6g}s "
             f"(required oracle speedup {self.minimum_speedup:g}x)"

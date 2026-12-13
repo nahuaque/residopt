@@ -48,6 +48,7 @@ def base_problem_id(instance: Instance) -> str:
         for field in fields(atom):
             if field.name not in {
                 "atom_id",
+                "formulation",
                 "oracle_calls_estimate",
                 "oracle_tolerance",
             }:

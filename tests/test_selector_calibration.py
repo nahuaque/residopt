@@ -8,18 +8,21 @@ import pytest
 
 from benchmarks import calibrate_selector as study
 from residopt import CalibratedSelector, Strategy
-from residopt.calibrated import _COEFFICIENTS
+from residopt.calibrated import _COEFFICIENTS, _SOCP_COEFFICIENTS
 
 ROOT = Path(__file__).resolve().parents[1] / "docs/benchmark_validation/selector"
 
 
-def saved(split):
-    with (ROOT / f"{split}.csv").open() as f:
+def saved(split, formulation="sdp"):
+    directory = ROOT if formulation == "sdp" else ROOT.parent / "spectral"
+    with (directory / f"{split}.csv").open() as f:
         return list(csv.DictReader(f))
 
 
-def test_calibration_reproduces_packaged_coefficients_without_holdout():
-    train, test = saved("calibration"), saved("holdout")
+@pytest.mark.parametrize("formulation", ["sdp", "socp"])
+def test_calibration_reproduces_packaged_coefficients_without_holdout(formulation):
+    train, test = saved("calibration", formulation), saved("holdout", formulation)
+    assert study._single_formulation(train + test) == formulation
     ids = {r["base_problem_id"] for r in train}
     reserved = {r["base_problem_id"] for r in test}
     assert ids.isdisjoint(reserved)
@@ -27,16 +30,25 @@ def test_calibration_reproduces_packaged_coefficients_without_holdout():
     assert len(train) == 144 and len(test) == 68
     assert sum(int(r["verified_solves"]) for r in train) == 4784
     assert sum(int(r["verified_solves"]) for r in test) == 4968
-    for actual, expected in zip(study.fit(train), _COEFFICIENTS, strict=True):
+    coefficients = _COEFFICIENTS if formulation == "sdp" else _SOCP_COEFFICIENTS
+    for actual, expected in zip(study.fit(train), coefficients, strict=True):
         np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-9)
     correct, excess = study.cross_validate(train)
-    assert correct == 119
-    assert excess == pytest.approx(0.608, abs=0.001)
+    assert correct == (119 if formulation == "sdp" else 134)
+    assert excess == pytest.approx(
+        0.608 if formulation == "sdp" else 0.00645, abs=0.001
+    )
     study.check_splits()
 
 
-def test_holdout_choices_replay_from_pre_solve_features_and_match_measured_costs():
-    rows = saved("holdout")
+@pytest.mark.parametrize(
+    "formulation, correct, excess, default_excess, seconds",
+    [("sdp", 34, 0.463, 8.651, 9.976), ("socp", 38, 0.00661, 0.00661, 3.232)],
+)
+def test_holdout_choices_replay_from_pre_solve_features_and_match_measured_costs(
+    formulation, correct, excess, default_excess, seconds
+):
+    rows = saved("holdout", formulation)
     selector = CalibratedSelector()
     for r in rows:
         ctx = study.context(r)
@@ -55,7 +67,8 @@ def test_holdout_choices_replay_from_pre_solve_features_and_match_measured_costs
                     1,
                 ),
                 1,
-            )[0][:1]
+            )[0][:1],
+            formulation=formulation,
         )[0]
         decision = selector(atom.describe(), ctx)
         assert decision.workload_estimate is not None
@@ -63,10 +76,15 @@ def test_holdout_choices_replay_from_pre_solve_features_and_match_measured_costs
             int(r["selected_compiled"])
         )
     metrics = study.holdout_metrics(rows)
-    assert metrics["correct"] == 34 and metrics["quadratic_choices"] == 40
-    assert metrics["excess_seconds"] == pytest.approx(0.463, abs=0.001)
-    assert metrics["default_excess_seconds"] == pytest.approx(8.651, abs=0.001)
-    assert metrics["wall_seconds"]["selected"] == pytest.approx(9.976, abs=0.001)
+    assert metrics["correct"] == correct and metrics["quadratic_choices"] == 40
+    assert metrics["excess_seconds"] == pytest.approx(excess, abs=0.001)
+    assert metrics["default_excess_seconds"] == pytest.approx(default_excess, abs=0.001)
+    assert metrics["wall_seconds"]["selected"] == pytest.approx(seconds, abs=0.001)
+
+
+def test_formulations_cannot_be_pooled_in_one_fit():
+    with pytest.raises(ValueError, match="single quadratic formulation"):
+        study.fit([saved("calibration")[0], saved("calibration", "socp")[1]])
 
 
 @pytest.mark.parametrize(
@@ -81,6 +99,7 @@ def test_holdout_choices_replay_from_pre_solve_features_and_match_measured_costs
         dict(compiled_seconds=1000),
         dict(workload_size=1),
         dict(solver="SCS"),
+        dict(formulation="auto"),
     ],
 )
 def test_fit_rejects_unverified_or_inconsistent_measurements(changes):
@@ -112,6 +131,7 @@ def test_failed_incomplete_and_duplicate_trials_are_not_fit(monkeypatch):
         dict(objectives=[0, 999]),
         dict(solver="SCS"),
         dict(warm_seconds=0),
+        dict(quadratic_templates=[study.TEMPLATES["socp"]]),
     ):
         with pytest.raises(ValueError):
             study.paired_rows([*rows[:-1], dict(rows[-1], **changes)], "calibration")

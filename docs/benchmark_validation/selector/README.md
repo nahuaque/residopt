@@ -1,5 +1,8 @@
 # Calibrated strategy selection for repeated solves
 
+This study uses `formulation="sdp"`. The [spectral SOCP study](../spectral/README.md)
+uses a separate fit on the same numerical problems.
+
 `CalibratedSelector()` estimates when to defer a quadratic ellipsoid atom to
 the oracle. Pass it as the compiler's `strategy_selector`. The [usage example](../../../README.md#calibrated-selector-for-repeated-solves)
 shows how to set the expected solve count, solver and tolerance. The packaged

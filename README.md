@@ -57,7 +57,8 @@ Supported constraints and strategies
 
 - Ellipsoidal linear support constraints as exact SOCP certificates.
 - Budget-uncertainty support constraints as exact LP certificates.
-- Single quadratic payloads over ellipsoids as exact S-lemma SDP certificates.
+- Single quadratic payloads over ellipsoids as exact spectral SOCP or S-lemma
+  SDP certificates.
 - Certificate labels and propagation: exact, upper envelope, relaxation, oracle.
 - A simple compile-or-oracle cost rule for partial compilation.
 - An opt-in [calibrated selector](#calibrated-selector-for-repeated-solves)
@@ -195,8 +196,8 @@ atom via replacement does not change an already compiled CVXPY model.
 Ellipsoid oracles lazily cache the factorization of `C / rho`. Each query
 forms `S @ x + s0` before applying the transpose solve and uses compensated
 summation for rows with substantial cancellation. Quadratic oracles also cache
-the transformed Hessian and its eigendecomposition. Preparation happens on
-the first oracle call and is reused
+the transformed Hessian and its eigendecomposition. The first spectral
+compilation or oracle call prepares this data. It is reused
 across decision values, tolerance refinements, and repeated solves. Replacement,
 copying, and deserialization create fresh caches. Every call still computes a
 fresh scenario and residual bound. `OracleResult` copies scalar bounds and
@@ -212,6 +213,35 @@ the atom count, nominal active fraction when available, expected number of
 solves, decision dimension, solver and requested robust tolerance.
 The callback returns a `StrategyDecision`. Certificate acceptance and the
 configured cone-size cap still apply. The default remains the score heuristic.
+
+### Quadratic ellipsoid formulations
+
+`QuadraticEllipsoidAtom(..., formulation="auto")` proposes the spectral SOCP
+for uncertainty dimension `d >= 4` when the shape and coefficients pass a
+numerical scale check. Smaller or poorly scaled cases use the SDP. This
+choice happens before the compiler compares emission with oracle cuts.
+Both rewrites allow indefinite Hessians and singular optimal margins.
+
+```python
+from dataclasses import replace
+
+reference = replace(atom, formulation="sdp")
+spectral = replace(atom, formulation="socp")
+for candidate in (reference, spectral):
+    plan = candidate.describe()
+    print(plan.certificate.template, plan.cost.cone_score)
+```
+
+Explicit `"socp"` also works below dimension four and raises `ValueError`
+if the scale check fails. The certificate records the proposed template
+and `metadata["formulation_reason"]`. Check its `strategy` to see whether
+the compiler emitted it. The original-atom verifier runs in either case.
+
+**Review existing cone limits.** The spectral score is `10*d + 2` for
+`d` three-dimensional cones, `d` linking equalities and two inequalities.
+The SDP score is `(d + 1)**3 + 1`. A limit of 730 admits a spectral atom
+of dimension 64. Use `formulation="sdp"` to reproduce the 0.2.0 formulation.
+See the [derivation, checks and benchmarks](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/spectral/README.md).
 
 ### Calibrated selector for repeated solves
 
@@ -251,11 +281,21 @@ The measured profile covers CLARABEL at robust tolerance `1e-5` or `1e-6`,
 4–24. When screened, at least 25% of atoms must be active. Unsupported inputs,
 including an unspecified solver, use the score heuristic. Inactive atoms
 stay deferred. Decisions without a calibrated estimate have
-`workload_estimate=None`. See the [held-out comparison and limitations](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/selector/README.md).
+`workload_estimate=None`. Separate measurements drive the
+[spectral SOCP](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/spectral/README.md)
+and [SDP](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/selector/README.md)
+estimates.
 
 ### Evidence for mixed models
 
-The [mixed-workload benchmark](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/mixed/README.md)
+On 16 mixed workloads, the sum of median times was **0.712 s** for full
+spectral compilation, **7.073 s** for full SDP compilation and **1.280 s**
+for retained cuts. Cuts beat full spectral compilation on eight workloads.
+The unscreened calibrated selector chose full compilation throughout.
+With nominal screening it took **0.541 s**. These measurements include
+setup, screening when enabled, and verification.
+
+The [0.2.0 mixed-workload benchmark](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/mixed/README.md)
 compares six strategies on 16 unseen synthetic problems, each with LP, SOCP
 and SDP rewrites available. With screening enabled, the calibrated selector
 reduced the sum of median workload times by 12% against a screened size
@@ -265,6 +305,7 @@ are specific to the workloads and solver tested. Calibration remains opt-in.
 
 ```bash
 uv run python benchmarks/mixed_workloads.py --output tmp/benchmarks/mixed
+uv run python benchmarks/mixed_workloads.py --compare-formulations --output tmp/benchmarks/spectral-mixed
 ```
 
 Examples and tests

@@ -1,5 +1,8 @@
 # Benchmark validation on unseen problems
 
+The [spectral study](spectral/README.md) compares the new quadratic SOCP
+with SDP and retained cuts. The earlier quadratic studies use the SDP.
+
 For repeated solves, see the [public compiler selector](selector/README.md)
 and the [standalone wall-time predictor](workloads/README.md). Each has
 separate calibration and holdout workloads. The nine CSVs and results below

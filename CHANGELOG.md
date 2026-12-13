@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Quadratic ellipsoids now default to an exact spectral SOCP from uncertainty
+  dimension four when the scale check passes. Set `formulation="sdp"` to
+  reproduce the previous rewrite or `"socp"` to require spectral emission
+  when compiled. Both use the original-atom verifier.
+- Revisit `max_cone_score` and callbacks that depend on PSD blocks. Spectral
+  atoms score `10*d + 2` and have their own certificate template. The opt-in
+  calibrated selector uses separate SOCP and SDP timing profiles.
+
 ## 0.2.0 (2026-12-13)
 
 ### Upgrading from 0.1.0

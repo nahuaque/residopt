@@ -34,6 +34,7 @@ def quadratic(d=12):
         0,
         [0],
         1,
+        formulation="sdp",
     )
 
 
@@ -123,7 +124,15 @@ def test_unmeasured_context_uses_original_scores(changes):
 
 def test_unknown_or_modified_templates_do_not_borrow_quadratic_measurements():
     desc = quadratic().describe()
+    spectral = replace(quadratic(), formulation="auto").describe()
+    assert CalibratedSelector().estimate(spectral, CONTEXT) is not None
+    assert CalibratedSelector().estimate(
+        spectral, CONTEXT
+    ) != CalibratedSelector().estimate(desc, CONTEXT)
     for other in (
+        replace(desc, cost=spectral.cost),
+        replace(spectral, cost=desc.cost),
+        replace(spectral, cost=replace(spectral.cost, linear_equalities=0)),
         quadratic(25).describe(),
         quadratic(3).describe(),
         EllipsoidSupportAtom("s", [[1]], 1, [[1]], [0], [0], 1).describe(),

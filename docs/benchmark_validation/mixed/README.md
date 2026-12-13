@@ -1,5 +1,8 @@
 # Choosing strategies within a mixed model
 
+This comparison pins the quadratic SDP from 0.2.0. See the [spectral
+comparison](../spectral/README.md) for the same problems with SOCP available.
+
 Can a cost rule improve on a fixed size threshold when cheap and expensive
 constraints share one master? On 16 new synthetic problems, calibration
 reduced the sum of median workload times by **39.9% without screening** and

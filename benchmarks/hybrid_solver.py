@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict, dataclass
+from functools import partial
 import hashlib
 import importlib.metadata
 import json
@@ -142,11 +143,11 @@ def instance_data(
     return specifications, targets
 
 
-def make_atoms(specifications):
+def make_atoms(specifications, *, formulation="auto"):
     classes = dict(
         ellipsoid=EllipsoidSupportAtom,
         budget=BudgetSupportAtom,
-        quadratic=QuadraticEllipsoidAtom,
+        quadratic=partial(QuadraticEllipsoidAtom, formulation=formulation),
     )
     return [classes[family](**fields) for family, fields in specifications]
 
@@ -185,6 +186,7 @@ def run_trial(
     solver: str,
     tolerance: float,
     selector=None,
+    formulation="auto",
 ) -> dict:
     screened = strategy in {"hybrid", "screened_oracle", "screened_calibrated"}
     if strategy in {"calibrated", "screened_calibrated"}:
@@ -200,7 +202,7 @@ def run_trial(
         raise ValueError(f"unknown strategy {strategy!r}")
     cut_pool = CUT_POOL_STRATEGIES.get(strategy, KEEP_ALL)
     started = time.perf_counter()
-    atoms = make_atoms(specifications)
+    atoms = make_atoms(specifications, formulation=formulation)
     x = cp.Variable(case.p, name="x")
     target = cp.Parameter(case.p, value=targets[0])
     objective = x[0] if case.recovery else cp.sum_squares(x - target)
@@ -211,6 +213,7 @@ def run_trial(
     row = dict(
         case=case.name,
         family=case.family,
+        formulation=formulation,
         strategy=strategy,
         cut_pool=asdict(cut_pool),
         repeat=repeat,
@@ -246,6 +249,11 @@ def run_trial(
             )
         row["build_seconds"] = time.perf_counter() - started
         row["compilation"] = asdict(model.compilation_timing)
+        row["quadratic_templates"] = [
+            cert.template
+            for atom, cert in zip(atoms, model.certificates, strict=True)
+            if isinstance(atom, QuadraticEllipsoidAtom)
+        ]
         row["screening_status"] = model.screening_status
         row["active_fraction"] = (
             model.screened_active_count / case.m if model.screened_atoms else None
@@ -419,6 +427,7 @@ def run_suite(
     solver="CLARABEL",
     tolerance=1e-5,
     compare_cut_pools=False,
+    formulation="auto",
 ) -> dict:
     strategies = ("full", *CUT_POOL_STRATEGIES) if compare_cut_pools else STRATEGIES
     rows = []
@@ -437,6 +446,7 @@ def run_suite(
                         repeat,
                         solver=solver,
                         tolerance=tolerance,
+                        formulation=formulation,
                     )
                 )
     add_agreement_checks(rows)
@@ -457,6 +467,9 @@ def main() -> None:
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--workload-size", type=int, default=3)
     parser.add_argument("--solver", default="CLARABEL")
+    parser.add_argument(
+        "--formulation", choices=("auto", "sdp", "socp"), default="auto"
+    )
     parser.add_argument(
         "--compare-cut-pools",
         action="store_true",
@@ -481,6 +494,7 @@ def main() -> None:
         workload_size=args.workload_size,
         solver=args.solver,
         compare_cut_pools=args.compare_cut_pools,
+        formulation=args.formulation,
     )
     result["tag"] = args.tag
     if args.output:
