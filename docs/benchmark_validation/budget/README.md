@@ -7,6 +7,8 @@ instances. The [measurements](production.csv) are from one machine.
 
 See the [research assessment](research.md) for a comparison restricted
 to repeated workloads and a controlled test of promotion after solve one.
+The [cross-family study](families.md) compares cost-aware and unlimited
+incremental promotion on blending, routing and shift coverage problems.
 
 ## Six consecutive solves
 

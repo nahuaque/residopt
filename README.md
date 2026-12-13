@@ -508,6 +508,10 @@ On those sequences the new estimate reduced later rebuilds by 41%
 and matched the one-batch `BudgetPromotionPolicy()` in geometric mean
 time. Use that simpler rule as a baseline for your workload.
 
+With incremental HiGHS, [tests on blending, routing and staffing](https://github.com/nahuaque/residopt/blob/main/docs/benchmark_validation/budget/families.md)
+found no consistent speedup from the cost estimate. For repeated solves,
+compare it with `BudgetPromotionPolicy(max_batches=None, incremental_highs=True)`.
+
 ### Strategy selector for robust LPs
 
 Use the development version's `LPStrategySelector` when you have a

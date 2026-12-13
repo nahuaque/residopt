@@ -15,6 +15,8 @@ continuing to promote after the first solve helped in a narrow regime and
 cost time overall when each promotion required rebuilding the native LP.
 The [incremental HiGHS follow-up](README.md#incremental-highs-promotion)
 finds a benefit from continued promotion on some longer sequences.
+The [cross-family study](families.md) finds no consistent additional
+speedup from using the cost estimator to decide which rows to promote.
 
 ## What the guarantee covers
 
@@ -162,9 +164,23 @@ geometric mean. The gain was strongest on uniform-width rows. Mixed
 widths still cost 1.4% more than freezing.
 
 The cost-aware policy and unlimited promotion were within 0.5% of
-each other with insertion. The next comparison should test whether
-charging for LP size and predicting future cuts can improve on warm
-insertion alone across more problem families.
+each other with insertion on these product mixes.
+
+## Does the cost estimate transfer to other families?
+
+With incremental insertion enabled for both policies, cost-aware
+promotion won **80 of 192** matched comparisons across [blending,
+routing and staffing](families.md). Its paired geometric mean time was
+1.9% higher, with similar overall results in two disjoint samples.
+The cost-aware policy won 40 of 64 routing comparisons. It lost 31 of
+32 blending comparisons with large price changes, where it generated
+roughly twice as many cuts. The cost estimator remains experimental.
+
+These trials compare two ways to revise the formulation. They leave
+open whether revision beats fixed strategies in these additional
+families. For future experiments, keep unlimited incremental promotion
+as a baseline and measure how many extra master solves arise when the
+cost estimate defers a batch.
 
 ## Reproduce
 
