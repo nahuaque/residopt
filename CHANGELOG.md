@@ -52,7 +52,7 @@
   names. A limit of 730 admitted the original SDP through dimension eight.
   The new spectral score is `10*d + 2`, so even dimension 64 fits. For
   spectral atoms, 82 admits dimensions through eight. For a fixed dimension
-  cutoff across formulations, see the [selector example](README.md#upgrading-from-020).
+  cutoff across formulations, see the [selector example](docs/guides/ellipsoids.md#upgrading-from-020).
 - Pin `QuadraticEllipsoidAtom(..., formulation="sdp")` to reproduce the
   original SDP and its score. `ResidualCompiler(batch_spectral=False)`
   disables grouping and keeps the single-atom dimension rule. It still

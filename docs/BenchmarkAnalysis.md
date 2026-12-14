@@ -418,7 +418,7 @@ now runs the outer cutting-plane loop and verifies all original atoms, including
 quadratic atoms, before returning a robust solution. Unbounded nominal screens
 fall back to planning without an activity estimate. Unbounded masters can be
 recovered by compiling eligible deferred exact atoms within the configured
-certificate policy and cone-size cap. See the README for recovery controls and
+certificate policy and cone-size cap. See the [verified solve guide](guides/solves.md) for recovery controls and
 the separate `solve_report` contract.
 
 The frozen tables above describe the original implementation. Current benchmark

@@ -4,7 +4,7 @@ This study uses `formulation="sdp"`. The [spectral SOCP study](../spectral/READM
 uses a separate fit on the same numerical problems.
 
 `CalibratedSelector()` estimates when to defer a quadratic ellipsoid atom to
-the oracle. Pass it as the compiler's `strategy_selector`. The [usage example](../../../README.md#calibrated-selector-for-repeated-solves)
+the oracle. Pass it as the compiler's `strategy_selector`. The [usage example](../../guides/ellipsoids.md#calibrated-selector-for-repeated-solves)
 shows how to set the expected solve count, solver and tolerance. The packaged
 coefficients require no fitting, benchmark files or scikit-learn at runtime.
 The score heuristic remains the default.

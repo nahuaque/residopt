@@ -192,7 +192,7 @@ uv run python benchmarks/budgeted_linear.py --promotion --csv tmp/benchmarks/pro
 
 ## LP strategy selection
 
-The [LP selector](../../../README.md#strategy-selector-for-robust-lps)
+The [LP selector](../../guides/linear-programs.md#strategy-selector-for-robust-lps)
 worked best relative to screening on crowded problems with wide rows
 and repeated margin changes. On that workload, selecting promotion
 reduced median time from 283.33 to 170.54 ms. Starting directly with
