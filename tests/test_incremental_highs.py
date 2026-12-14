@@ -1,7 +1,10 @@
 """Incremental budget counterparts must match a fresh solve of the public LP."""
 
+import csv
 from dataclasses import asdict
 import json
+from pathlib import Path
+from statistics import median
 from unittest.mock import patch
 
 import cvxpy as cp
@@ -351,3 +354,63 @@ def test_benchmark_controls_agree_and_reset_discards_basis(monkeypatch):
             assert control["first_promotions"] == stats["first_promotions"]
             assert control["later_promoted"] == 0
             np.testing.assert_allclose(frozen, baseline, atol=b.TOLERANCE, rtol=0)
+
+
+def test_rotating_bottlenecks_separate_repeat_from_new_scenarios(monkeypatch):
+    from benchmarks import budgeted_linear as b, incremental_highs as study
+
+    monkeypatch.delitem(b.SOLVER, "threads", raising=False)
+    for new in (False, True):
+        nominal, _, _, prices = study.rotating_bottlenecks(new_scenarios=new)
+        products = prices.argmax(axis=1)
+        np.testing.assert_array_equal(
+            nominal[:, products].argmax(axis=0), np.arange(18) % 3
+        )
+        assert len(set(products)) == (18 if new else 3)
+    work = {
+        (scenario, r["arm"]): (r["rounds"], r["cuts"], r["later_promoted"])
+        for scenario, r in study.rotation_audit()
+    }
+    assert work["same", "frozen"] == work["same", "unlimited"] == (21, 3, 0)
+    assert work["new", "frozen"] == (36, 18, 0)
+    assert work["new", "unlimited"] == (24, 3, 3)
+    assert work["same", "batched"] == work["new", "batched"] == (18, 0, 0)
+
+
+@pytest.mark.parametrize("repeated", [False, True])
+def test_saved_incremental_comparisons(repeated):
+    from benchmarks import incremental_highs as study
+
+    root = Path(__file__).resolve().parents[1] / "docs/benchmark_validation/budget"
+    name = "incremental_repeated.csv" if repeated else "incremental.csv"
+    with (root / name).open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    pairs = study.paired(rows)
+    assert len(pairs) == 54
+    for key, plans in pairs.items():
+        assert set(plans) == set(study.POLICIES)
+        subset = [
+            r
+            for r in rows
+            if (r["case"], int(r["seed"])) == key
+            and r["arm"] == "recurrence"
+            and r["mode"] == "insert"
+        ]
+        assert len(subset) == (4 if repeated else 1)
+        if repeated:
+            assert sum(int(r["position"]) for r in subset) == 14
+        for field in ("total_seconds", "cuts", "rounds"):
+            assert plans["recurrence", "insert"][field] == median(
+                float(r[field]) for r in subset
+            )
+    for broken in (
+        rows[1:],
+        rows + rows[:1],
+        [dict(rows[0], position=42), *rows[1:]],
+        [dict(rows[0], total_seconds="nan"), *rows[1:]],
+    ):
+        with pytest.raises(ValueError):
+            study.paired(broken)
+    next(r for r in rows if r["arm"] == "frozen")["first_promotions"] = "mismatch"
+    with pytest.raises(ValueError, match="freeze"):
+        study.paired(rows)

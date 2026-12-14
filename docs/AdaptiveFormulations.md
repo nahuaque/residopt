@@ -3,12 +3,11 @@
 > Can a compiler revise how it represents an optimization problem as it
 > learns from solving it, while preserving what counts as a solution?
 
-Imagine a production planner who changes prices and orders every week.
-The uncertain resource limits stay the same. A limit that looked
-unimportant in January may become the bottleneck in March. Even then,
-the same adverse scenario might explain every violation, or each new
-product mix might expose a different one. Those cases call for different
-amounts of work from the solver.
+Imagine a production planner who updates prices and orders every week.
+The uncertain resource limits stay the same, but a limit that looked
+unimportant in January can become the bottleneck in March. Sometimes
+one cut covers every new product mix. Sometimes each mix exposes a new
+adverse scenario.
 
 The planner specifies the robustness requirement. The compiler decides
 how much of it to represent explicitly, when to expand the formulation
@@ -51,12 +50,6 @@ adding that cut and save no future cuts. In a wider row, many more adverse
 scenarios may still be undiscovered after two violations. The same count
 can imply very different savings.
 
-Even a correct forecast of new cuts can overstate their value. If two
-rows would both add a cut in the same round, compiling one may leave the
-other requiring exactly the same extra master solve. The useful quantity
-is the **change in total work caused by a decision**, including what
-other rows and the solver do next.
-
 ## What must remain invariant?
 
 There are two decisions here. The planner chooses production quantities
@@ -79,8 +72,23 @@ an exact description of that row. Thus no robust feasible point is lost.
 If the master has the same objective on the original variables, a master
 optimum that satisfies every original row is a robust optimum in exact
 arithmetic. The [argument and assumptions](benchmark_validation/budget/research.md#what-the-guarantee-covers)
-apply separately at each update. Changing the uncertainty data would
-require establishing the validity of retained cuts and counterparts again.
+apply separately at each update.
+
+The objective and deterministic constraints can change through parameters.
+For example, the [routing trials](benchmark_validation/budget/families.md#workloads-and-comparison)
+change the right-hand sides of demand balances while keeping uncertain
+hub capacities fixed. The built-in robust rows themselves are immutable.
+
+To see why that distinction matters, raise the robust limit in the
+example from 12 to 14. The old cut $2x+y\le 12$ would exclude the newly
+feasible point $(7,0)$. The scenario in which the first coefficient
+doubles still applies. The [cut pool](../src/residopt/cut_pool.py)
+already retains the scenario point alongside the installed cut. A future
+update mechanism could [regenerate the inequality](../src/residopt/atoms.py)
+from that point after a change in nominal coefficients or bounds. It
+would also have to refresh affected counterparts, cached native rows
+and verification data. Changes to uncertainty sets or coordinate
+meanings require revalidating or discarding stored scenarios.
 
 Three pieces of information play different roles.
 
@@ -104,44 +112,93 @@ do not measure the independent value of richer certificate labels.
 
 ## When is it worth predicting the future?
 
-The [HiGHS experiment](benchmark_validation/budget/README.md#incremental-highs-promotion)
-allows two comparisons on the **same 54 product mixes**, each with 18
-solves. The simple policy promotes any eligible row on its second
-violation, with no limit on batches. The cost-aware policy estimates
-whether repeat cuts would justify expanding the LP.
+**The cost rule helped most when it prevented repeated, expensive
+rebuilds.** The [HiGHS experiment](benchmark_validation/budget/README.md#incremental-highs-promotion)
+used three product-mix workloads, each with 18 seeds and 18 solves per
+seed. We repeated each policy four times on the same inputs. Separating
+the workloads changes the interpretation of the original average.
 
-| Change in policy | Rebuild the native LP | Insert rows and columns in place |
-| --- | ---: | ---: |
-| Continued simple promotion relative to freezing after solve one | +33.8% | −7.9% |
-| Cost-aware promotion relative to simple promotion from the start | −29.3% | −0.4% |
+All four policies start with cuts and keep adding them as needed.
+**Simple** promotes eligible rows on their second violation without a
+batch limit. **Freeze** follows simple through solve one, then disables
+promotion. **One batch** allows only one promotion round over the entire
+sequence. **Cost-aware** estimates whether avoiding future cuts justifies
+expanding the LP.
 
-Negative values mean lower end-to-end time. The first comparison matches
-first-solve promotion events and allows both policies to keep adding
-cuts. The second compares complete policies, which can differ even on
-solve one. With insertion the cost-aware rule won 27 of 54 pairs.
+For each seed we divide the first policy's median end-to-end time by
+the second's, then take the geometric mean across seeds. Negative
+percentages favor the first policy. Parentheses count its wins out of
+18. The two crowded workloads differ in dimensions as well as row widths.
 
-To reproduce the table from [incremental.csv](benchmark_validation/budget/incremental.csv),
-pair rows by `case` and `seed` within each `mode` (`rebuild` or `insert`).
-Use `total_seconds` to form the ratios `unlimited / frozen` for the
-first row and `recurrence / unlimited` for the second. Subtract one
-from each geometric mean and express the result as a percentage.
+| Native LP update | Comparison | Few bottlenecks | Crowded, mixed widths | Crowded, uniform width |
+| --- | --- | ---: | ---: | ---: |
+| Rebuild | Simple vs freeze | −12.9% (13) | +72.7% (0) | +57.8% (0) |
+| Rebuild | Cost-aware vs simple | +2.1% (8) | −43.2% (18) | −39.7% (18) |
+| Rebuild | Cost-aware vs freeze | −11.0% (14) | −1.9% (12) | −4.8% (12) |
+| Rebuild | One batch vs freeze | −0.2% (10) | −2.7% (14) | −1.2% (9) |
+| Insert | Simple vs freeze | −14.1% (12) | +0.6% (8) | −9.4% (17) |
+| Insert | Cost-aware vs simple | +0.4% (8) | −3.4% (14) | +0.7% (7) |
+| Insert | Cost-aware vs freeze | −13.8% (11) | −2.8% (15) | −8.8% (16) |
+| Insert | One batch vs freeze | +1.4% (5) | −0.2% (8) | +0.7% (8) |
 
-The same backend change that made continued promotion worthwhile on
-average also left little measured advantage for the cost rule. This
-suggests that **cheap revision can reduce the value of foresight**.
-The rule observes timings, so the backend also changes its
-decisions. These are exploratory policy comparisons on one machine with
-one run per input and policy. They cannot isolate prediction accuracy or
-establish that a 0.4% difference is reproducible.
+**Does continuing after solve one pay?** Only simple vs freeze holds the
+first-solve promotion decisions fixed by design. On crowded uniform rows,
+insertion turned 18 losses into 17 wins. On mixed widths, simple still
+lost 10 of 18 pairs with insertion. With few bottlenecks, only six seeds
+had any later promotions. The other twelve pairs measure timing variation.
 
-There is a practical limit to what better selection among existing
-policies could achieve on the later [blending, routing and staffing
-workloads](benchmark_validation/budget/research.md#how-much-could-better-selection-save).
-Even free selection of the fastest of three measured promotion policies
-per sequence in hindsight would have saved 2.1% against simple promotion.
-The experiment leaves open how well a fixed formulation would have done.
+**How good is the complete cost-aware policy?** Against freezing, it saved
+6.0% with rebuilding (38/54 wins) and 8.5% with insertion (42/54 wins)
+by paired geometric mean. It can already act differently on solve one.
+On mixed widths with rebuilding its 43.2% advantage over simple shrank to
+1.9% against freezing. On those crowded problems, guarding against
+excessive rebuilding explains much of the advantage over simple promotion.
 
-## Where the online analogy helps and where it breaks
+The [timings and work counts](benchmark_validation/budget/README.md#work-per-18-solve-sequence)
+show why fewer master solves can still cost more. On mixed widths with
+insertion, simple promotion averaged 40.2 masters and 72.4 cuts in
+424.8 ms. Freezing averaged 66.6 masters and 217.7 cuts in 421.9 ms.
+
+The evidence suggests that **cheap revision can reduce the value of
+foresight**. In the [original runs and the repeats](benchmark_validation/budget/README.md#repeated-policy-comparisons),
+the overall advantage of cost-aware over simple fell from about 29% with
+rebuilding to less than 1% with insertion. The cost rule sees
+timings, so changing the backend can change its decisions too. These
+experiments compare policies on one machine. Repeating the same inputs
+helps assess timing variation without adding independent workload families
+or isolating prediction accuracy.
+
+Even selecting the fastest of three measured promotion policies for free
+in hindsight would have saved only **2.1%** over simple promotion on the
+later [blending, routing and staffing workloads](benchmark_validation/budget/research.md#how-much-could-better-selection-save).
+That limit applies to those choices and inputs. It leaves open how well
+a fixed formulation or a different policy would perform.
+
+## Why the value of a row depends on other rows
+
+Take two independent copies of the opening example, A and B, and
+maximize the sum of their first products. Starting from the nominal
+limits, both rows add a cut in the same round. One more master solve
+resolves both violations. Compiling only A up front saves zero solves
+because B still needs its cut. Compiling only B also saves zero.
+Compiling both saves one. Even a perfect forecast of each row's cut
+count misses this interaction.
+
+The effect can go the other way. A stronger master can send the next
+candidate to a different part of the feasible region, exposing scenarios
+in other rows. A [controlled replay](benchmark_validation/budget/master_solves.md#did-a-specific-batch-save-master-solves)
+forced one proposed batch after the first solve, disabled further
+promotions on both paths and counted extra masters on subsequent updates.
+Of 132 eligible sequences, **73 saved solves, 53 tied and six needed
+more**. The replay measures the net effect of a batch. It cannot say
+which rows interacted or whether those interactions explain all six losses.
+
+One direct test would replay the same history four ways, promoting
+neither row, A alone, B alone or both. Compare the joint saving with
+the sum of the two individual savings. Measure elapsed time as well as
+master solves, since a larger master can cost more per solve.
+
+## What online algorithms suggest
 
 Database researchers have explored [revising query plans using execution
 statistics](https://www.cs.cmu.edu/~natassa/courses/15-721/papers/reopt.pdf).
@@ -150,33 +207,60 @@ specification. The compiler also carries state across successive solves,
 including cuts, auxiliary columns and a simplex basis. Hybrid enforcement
 itself has [precedents in robust optimization](PriorArtSweep.md#closest-precedents).
 
-For an isolated row, paying for each separation resembles renting, and
-paying once to compile resembles buying. [Combinatorial ski
-rental](https://proceedings.nips.cc/paper_files/paper/2025/hash/ae3e173398d6e43fea63cbcc16fbaa98-Abstract-Conference.html)
-allows purchases covering multiple items. Two features of promotion
-deserve particular care before importing any performance guarantee.
+Paying for separation resembles renting, and compiling resembles buying.
+[Combinatorial ski rental](https://proceedings.nips.cc/paper_files/paper/2025/hash/ae3e173398d6e43fea63cbcc16fbaa98-Abstract-Conference.html)
+allows purchases covering multiple items. A compiled row, however, can
+keep adding work long after it stops binding. If that cost is material,
+[Meyerson's parking permit problem](https://doi.org/10.1109/SFCS.2005.72)
+suggests an alternative. A permit expires after a chosen duration. A
+compiler could similarly reconsider a row after a fixed number of updates,
+charging for both removal and any later reinstallation. Today's promotions
+are permanent.
 
-1. **A compiled row can keep costing time.** Consider extra work above
-   a common baseline. Suppose each new cut costs one unit, keeping it
-   costs nothing, and compilation costs $B$ plus $c>0$ per later update.
-   Both policies generate $k>0$ cuts. One then promotes the row, which
-   stays slack for the remaining $H$ updates. Its cost is $k+B+cH$,
-   compared with $k$ for retaining cuts. The ratio grows without bound
-   as $H$ grows with $k$ fixed. This example depends on the assumed
-   carrying costs and says nothing about the ratio of total solve times.
-2. **The choice changes future work.** Promoting one row can change the
-   next candidate and the scenarios that other rows expose. In a
-   [controlled replay](benchmark_validation/budget/master_solves.md#did-a-specific-batch-save-master-solves),
-   forcing one proposed batch saved future master solves in 73 cases,
-   left the count unchanged in 53 and increased it in six. The replay
-   measured counts of solves. Their cost in seconds can vary.
+[Metrical task systems](https://www.cs.toronto.edu/~bor/Papers/optimal-online-algorithm-for-metrical-task-systems.pdf)
+distinguish the cost of serving a request in a state from the cost of
+moving between states. Here the set of promoted rows is a starting point
+for describing the state. Solving and checking an update incurs a service
+cost. Installing or removing a batch incurs a switching cost. Retained
+cuts and the simplex basis can change both costs even for the same set of
+promoted rows. Promotion is currently one-way, and even with removal
+there is no reason to assume symmetric switching costs.
 
-A useful theoretical starting point is to specify which costs are shared,
-what history the policy can observe and which actions a comparator may
-take. Comparing against the best fixed split of rows in hindsight asks
-whether revision helps. Comparing against a policy that knows the future
-and pays the same switching costs asks how expensive missing information
-is. No competitive ratio or regret bound has been established here.
+The best fixed split in hindsight tests the value of adapting. Comparing
+with a policy that knows future updates and pays the same switching costs
+would help measure the value of advance knowledge. Neither analogy
+supplies a competitive ratio or regret bound for the compiler.
+
+## What if bottlenecks deliberately rotate?
+
+In a [small controlled example](../benchmarks/incremental_highs.py), three
+resources each serve six distinct products. Over 18 solves the profitable
+product rotates through resources A, B and C six times. On each visit,
+either the same product earns a positive margin or a different one does.
+All other margins are negative. Each resource has unit capacity, nominal
+use of one per product and a deviation of one with budget 2.5. The
+profitable product can therefore supply exactly half a unit at optimum.
+
+| Scenario on each return | Freeze after solve one | Simple promotion | Full compilation |
+| --- | ---: | ---: | ---: |
+| Same as before | 21 / 3 | 21 / 3 | 18 / 0 |
+| New each time | 36 / 18 | 24 / 3 | 18 / 0 |
+
+Entries give **master solves / cuts added**. On a first visit only one
+coordinate has positive exposure. The oracle returns a cut for that
+product. Revisiting the same product costs no additional solve. With
+fresh products, freezing requires another cut on every visit. Simple
+promotion compiles each row on its second visit, after which all visits
+need just one master. The bottleneck schedule is identical in both
+cases. What changes is the usefulness of the retained cuts.
+
+These counts alone cannot establish which policy finishes fastest or
+how much dormant rows cost. Run the example to check the counts and
+objective values.
+
+```bash
+uv run --locked python benchmarks/incremental_highs.py --rotation
+```
 
 ## What would make this matter in practice?
 
@@ -189,11 +273,12 @@ Report missed updates and verification failures alongside elapsed time
 and peak memory. That practical benefit remains untested.
 
 The next step is the [common comparison against fixed strategies](benchmark_validation/budget/research.md#next-experiment).
-If a good initial split captures most of the benefit, prioritize initial
-selection and reuse. If later changes help when bottlenecks rotate,
-measure how much previously promoted rows cost once they stop binding.
-That would supply a reason to investigate undoing a promotion. Current
-promotion is permanent.
+Extend the rotation experiment to longer absences and more resources.
+Compare two continuations of the same history while a group stays slack,
+keeping its counterparts in one and rebuilding without them in the other.
+Account separately for the rebuild, the cost of carrying inactive rows
+and the work needed when they bind again. Investigate demotion only if
+the savings during inactivity can cover removal and later reinstallation.
 
 The same question arises beyond LPs. For [quadratic ellipsoids](benchmark_validation/batching/README.md)
 the compiler can choose among exact conic formulations and deferred

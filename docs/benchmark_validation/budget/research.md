@@ -209,6 +209,14 @@ Replacing rebuilds with insertion and basis reuse or repair saved
 insertion, cost-aware and unlimited promotion were within 0.5% of each
 other on these product mixes.
 
+The [four-run follow-up](README.md#repeated-policy-comparisons) on the
+same inputs found that cost-aware promotion saved 6.0% against freezing
+with rebuilding and 8.5% with insertion. These compare entire policies.
+Only unlimited and frozen share the first solve by design. The
+[rotating bottleneck example](../../AdaptiveFormulations.md#what-if-bottlenecks-deliberately-rotate)
+shows why the frequency of new adverse scenarios matters even with
+identical changes in which resource binds.
+
 ## Does the cost estimate transfer to other families?
 
 With incremental insertion enabled for both policies, cost-aware

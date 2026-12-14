@@ -606,3 +606,94 @@ can still use incremental promotion.
 ```bash
 uv run --locked python benchmarks/incremental_highs.py --csv tmp/benchmarks/incremental.csv
 ```
+
+## Repeated policy comparisons
+
+The [four-run follow-up](incremental_repeated.csv) repeats the eight main
+policy and backend combinations on the original inputs. It omits the
+basis reset control. [The formulation as an online decision](../../AdaptiveFormulations.md#when-is-it-worth-predicting-the-future)
+reports the paired results for each workload. Both studies find that
+the largest cost-aware gains came from avoiding expensive rebuilds on
+crowded problems.
+
+### Single runs and repeats
+
+Each cell gives the geometric mean percentage change in total time and
+the number of wins for the first policy. Negative means faster. The
+three columns of 18 seeds are from the [original runs](incremental.csv).
+The last two columns summarize those runs and the four fresh repetitions
+separately. The repeats use the median per input and policy before pairing.
+
+| Mode | Comparison | Few | Mixed | Uniform, crowded | Original, 54 | Repeated, 54 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Rebuild | Simple vs freeze | −12.0% (11) | +72.8% (0) | +57.4% (0) | +33.8% (11) | +33.4% (13) |
+| Rebuild | Cost-aware vs simple | +2.8% (4) | −43.0% (18) | −39.6% (18) | −29.3% (40) | −29.5% (44) |
+| Rebuild | Cost-aware vs freeze | −9.5% (11) | −1.6% (9) | −5.0% (14) | −5.4% (34) | −6.0% (38) |
+| Rebuild | One batch vs freeze | +0.9% (7) | −3.1% (15) | +0.2% (9) | −0.7% (31) | −1.4% (33) |
+| Insert | Simple vs freeze | −15.6% (15) | +1.4% (5) | −8.7% (15) | −7.9% (35) | −7.8% (37) |
+| Insert | Cost-aware vs simple | +1.5% (5) | −2.9% (12) | +0.2% (10) | −0.4% (27) | −0.8% (29) |
+| Insert | Cost-aware vs freeze | −14.3% (14) | −1.5% (8) | −8.5% (13) | −8.3% (35) | −8.5% (42) |
+| Insert | One batch vs freeze | 0.0% (8) | +0.3% (10) | +1.5% (5) | +0.6% (23) | +0.6% (21) |
+
+The columns correspond to `few_long`, `mixed_long` and `shifting_long`.
+All three use price changes up to 35%. Simple means `unlimited`, freeze
+means `frozen`, cost-aware means `recurrence` and one batch means `adaptive`.
+Only simple and freeze share first-solve promotions by design. On the
+repeats, cost-aware differed from freeze on the first solve in at least
+one repetition for 27 of 54 inputs with rebuilds and 14 with insertion.
+
+### Work per 18-solve sequence
+
+Each entry gives **milliseconds / master solves / cuts added**. Take the
+median of each quantity over four runs per input, then the arithmetic
+mean over the 18 inputs. Ratios of these means can differ from the
+geometric means of paired ratios above.
+
+| Mode | Policy | Few | Mixed | Uniform, crowded |
+| --- | --- | ---: | ---: | ---: |
+| Rebuild | Freeze | 80.4 / 26.8 / 10.3 | 459.9 / 66.7 / 218.5 | 295.3 / 60.5 / 196.9 |
+| Rebuild | Simple | 67.3 / 20.3 / 3.0 | 794.8 / 40.2 / 72.4 | 469.7 / 39.8 / 62.3 |
+| Rebuild | Cost-aware | 69.0 / 21.1 / 3.8 | 450.4 / 61.6 / 187.2 | 281.0 / 55.4 / 151.8 |
+| Rebuild | One batch | 80.1 / 26.8 / 10.3 | 446.7 / 68.4 / 235.9 | 292.0 / 62.2 / 213.0 |
+| Insert | Freeze | 75.3 / 26.8 / 10.3 | 421.9 / 66.6 / 217.7 | 278.3 / 60.6 / 196.9 |
+| Insert | Simple | 62.0 / 20.3 / 3.0 | 424.8 / 40.2 / 72.4 | 251.7 / 39.8 / 62.3 |
+| Insert | Cost-aware | 62.2 / 20.3 / 3.0 | 410.4 / 58.5 / 157.6 | 253.7 / 51.4 / 121.8 |
+| Insert | One batch | 76.4 / 26.8 / 10.3 | 420.6 / 68.6 / 236.1 | 280.3 / 62.2 / 213.2 |
+
+On mixed widths, simple promotion cut mean master solves from 66.6 to
+40.2 with insertion but still took slightly longer than freezing. The
+cost-aware rule used more masters than simple and finished sooner.
+The LP being solved changes along with the number of solves.
+
+### Protocol and validation
+
+The [benchmark](../../../benchmarks/incremental_highs.py) uses the same
+generator, seeds, solver settings, audit and timing boundary as the
+[original experiment](#controls-and-reproduction). It starts a fresh
+model for every trial. After warmup, each input runs two rotations of
+the eight plans, four positions apart, each followed by its reverse.
+All plans therefore have the same mean position on each input.
+The few and uniform crowded cases share nominal and deviation matrices
+at a given seed. The 54 pairs describe three workload designs, and the
+repetitions measure variability on those same inputs.
+
+The simple, frozen and one-batch policies repeated their solve and cut
+counts exactly. The cost-aware policy uses observed time to choose rows.
+Across its 108 input and backend combinations the number of master solves
+varied in 26 and cuts added varied in 36. On mixed widths with insertion,
+the median coefficient of variation of time across the four runs was
+1.7% over 72 input and policy combinations (population standard deviation
+divided by mean). Small differences warrant caution.
+
+All 31,104 timed solves passed independent checks at 1e-6. The maximum
+violation was below 7.3e-11 and maximum objective spread across plans
+and repetitions below 9.7e-12.
+
+Summarize either saved design or run fresh measurements with a new path.
+
+```bash
+study=docs/benchmark_validation/budget
+uv run --locked python benchmarks/incremental_highs.py --summarize "$study/incremental.csv"
+uv run --locked python benchmarks/incremental_highs.py --summarize "$study/incremental_repeated.csv"
+uv run --locked python benchmarks/incremental_highs.py --repeated --csv tmp/benchmarks/incremental_repeated.csv
+```
