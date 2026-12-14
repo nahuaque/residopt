@@ -14,6 +14,7 @@ feasibility check is separate from the rewrite certificate.
 
 [Archived paper (Zenodo PDF)](https://zenodo.org/records/21197063/files/ResidualCompilation.pdf?download=1)
 · [Updated manuscript](https://github.com/nahuaque/residopt/blob/main/docs/ResidualCompilation.tex)
+· [The formulation as an online decision](https://github.com/nahuaque/residopt/blob/main/docs/AdaptiveFormulations.md)
 · [Source and examples](https://github.com/nahuaque/residopt)
 · [Upgrading from 0.2.0](#upgrading-from-020)
 · [Changelog](https://github.com/nahuaque/residopt/blob/main/CHANGELOG.md)

@@ -44,6 +44,11 @@ retain cuts across updates and use observed violations to revise individual
 rows. The experiments isolate how the cost of updating that master changes
 the value of revision. Hybrid solving itself has clear precedents.
 
+[The formulation as an online decision](../../AdaptiveFormulations.md)
+asks when cheap revision reduces the value of foresight. It compares
+the cost-aware rule under both HiGHS update modes and explains why
+permanent promotion can remain expensive even after a row stops binding.
+
 ## What the guarantee covers
 
 Consider a fixed collection of robust rows with uncertainty sets independent
