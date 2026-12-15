@@ -14,16 +14,16 @@ paired geometric means and hold the first solve fixed within each pair.
 
 ## What the evidence supports
 
-| Question | Finding through revision `01dc5b9` |
+| Question | Finding |
 | --- | --- |
 | Can the compiler revise individual rows safely? | Yes, for the [exact budget templates](#what-the-guarantee-covers). A row can move permanently from scenario cuts to an exact LP counterpart. |
 | Can it choose a useful initial plan? | On [70 repeated product mixes](#repeated-solves-only) the selector took 1.05× the fastest measured candidate by geometric mean. All 500 selector promotions happened during solve one. |
-| Does continued revision pay? | [Sometimes](#what-changes-with-incremental-promotion). With insertion, continued promotion won 35 of 54 pairs. Mixed widths still favored freezing. |
+| Does continued revision pay? | [Sometimes](#what-changes-with-incremental-promotion). With insertion, continued promotion won 35 of 54 pairs in the original product mixes and [76 of 128](enforcement.md#breakdown-by-update-size) across four families. |
 | Does forecasting the savings improve on a simple rule? | [No consistent speedup](#does-estimating-avoided-master-solves-help) over promoting each eligible row on its second violation, with no batch limit. |
-| Does revision beat the best fixed choice across families? | Open. The latest blending, routing and staffing studies timed only policies that can promote rows. |
+| Does revision beat the best fixed choice across families? | [It depends on the workload](#adaptive-and-fixed-enforcement). Unlimited promotion beat the fastest measured fixed strategy on 29 of 32 blending sequences and none of the 32 routing sequences. |
 
-**Research priority.** Compare adaptive and fixed enforcement on the
-same inputs [before refining the predictor further](#next-experiment).
+**Research priority.** Test whether observable features can predict
+[when to compile up front and when to keep adapting](#next-experiment).
 The evidence so far comes from synthetic continuous LPs on one machine.
 Performance on industrial workloads and the separate contribution of
 richer certificate labels remain open questions.
@@ -252,8 +252,8 @@ The replay isolated one proposed batch on each of 132 eligible sequences.
 It saved future master solves in 73 and increased their number in six.
 The model underestimated large savings in some blends and staffing
 examples. Unlimited incremental promotion remains a useful baseline.
-These trials leave open whether revision beats fixed strategies in
-these additional families.
+The [eight-policy comparison](enforcement.md) adds fixed strategies on
+fresh inputs from these families and production.
 
 ### How much could better selection save?
 
@@ -269,40 +269,37 @@ mean. This assumes free selection and includes timing noise. The bound
 applies only to choosing among the three observed median times on each
 sequence. Other policies, including fixed formulations, could do better.
 
+## Adaptive and fixed enforcement
+
+The [unified study](enforcement.md) times eight policies on the same
+128 sequences, including a batched full LP. An independently assembled
+LP supplies reference objectives outside the timer. All 73,728 timed
+solves passed the original constraint and objective checks at 1e-6.
+
+**Does continuing after solve one help?** With first-solve promotions
+matched, unlimited promotion took 0.968× the time of freezing (95%
+bootstrap interval 0.958–0.979). The strongest effect came from blending
+with ±30% price changes, where it saved 17.0%. With ±2% changes in
+production it cost 3.1% more. Later promotions occurred on 92 of 128
+sequences.
+
+**How good is the resulting plan?** Unlimited promotion was faster on
+average than each fixed policy used across the whole sample, including
+full compilation (0.962×) and screening (0.912×). Against the fastest
+of four fixed policies chosen separately for each sequence in hindsight,
+it took 1.024× as long (1.010–1.039). The family ratios were 0.965 for
+production, 0.904 for blending, 1.228 for routing and 1.027 for staffing.
+Choosing that baseline requires seeing the outcomes. The cost-aware
+policy remained close to unlimited at 1.002× (0.997–1.006).
+
 ## Next experiment
 
-**When does continued revision beat a good initial formulation?** Run a
-common comparison on fresh product-mix, blending, routing and staffing
-instances. In the latest cross-family experiment the full LP supplied
-untimed reference objectives. Time the compiler's fully batched LP as a
-competitor and keep the independent reference outside the timer.
-
-| Policy | What it tests |
-| --- | --- |
-| Full batched LP | Cost of compiling every eligible row up front |
-| Retained cuts | Value of reusing scenarios without promotion |
-| Nominal screening | Value of choosing a fixed split from initial activity |
-| Static width threshold | Value of a simple fixed split based on row size |
-| One promotion batch | Value of a single opportunity to revise |
-| Freeze after solve one | Value of retaining the unlimited policy's first formulation |
-| Unlimited incremental promotion | Value of continued revision on the second violation |
-| Cost-aware promotion | Additional value of estimating avoided master solves |
-
-Fix thresholds on separate pilot inputs. Use the same persistent HiGHS
-settings, incremental insertion, batched verification and cut retention
-wherever applicable.
-Fixed splits may still add cuts. Match first-solve events for the frozen
-and unlimited policies. Give each policy a fresh model, repeat in balanced
-orders and include construction, screening, updates, decisions, solves and
-verification in elapsed time. Independently audit the original constraints
-and objective at 1e-6 for every update.
-
-Report paired time ratios and intervals by family, keeping updates from
-the same starting LP together when resampling. Compare unlimited promotion
-with freezing to isolate later revision, then compare it with each fixed
-strategy to assess practical value. Label the fastest fixed strategy per
-sequence as a hindsight reference. Also report master solves, LP rows and
-columns over time, peak memory and verification time.
+Can a cheap initial decision capture the advantage of full compilation
+in routing while retaining the gains from adapting in blending? Test
+an explicit rule on unseen model sizes and generators. Charge for its
+features, compare against the [same eight policies](enforcement.md#what-we-compared)
+and keep the paired freeze control. The current families differ in
+several ways, so their rankings alone cannot identify a causal feature.
 
 ### Workload hypotheses to test
 

@@ -6,6 +6,12 @@ This guide uses the development version on `main`. Start with a
 the initial split or configure promotion directly. Promotion is permanent
 for the lifetime of the compiled model.
 
+Benchmark against full compilation and nominal screening on your own
+updates. In the [four-family comparison](../benchmark_validation/budget/enforcement.md),
+continued promotion helped most on blends with large price changes.
+Compiling all eight hub constraints up front won every routing comparison
+against unlimited promotion.
+
 ## Promoting on repeated violations
 
 Residopt can replace a repeatedly violated row's scenario cuts with

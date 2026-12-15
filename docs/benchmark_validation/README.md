@@ -2,6 +2,10 @@
 
 ## Development version
 
+The [fixed and adaptive LP comparison](budget/enforcement.md) times eight
+policies across four families and isolates the value of continuing to
+promote rows after the first solve.
+
 The [budgeted LP study](budget/README.md) compares batched assembly and
 verification against individual rows and a vectorized product-mix LP.
 The [persistent HiGHS comparison](budget/README.md#persistent-highs)

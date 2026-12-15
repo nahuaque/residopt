@@ -17,6 +17,8 @@ from residopt import (
     BudgetPromotionPolicy,
     CostAwarePromotionPolicy,
     ResidualCompiler,
+    Strategy,
+    StrategyDecision,
 )
 
 if __package__:
@@ -26,6 +28,7 @@ else:
 
 ARMS = ("unlimited", "cost_aware")
 GAMMA = 2.5
+WIDTH = 12
 SOLVES = 18
 REPEATS = 4
 SEEDS = 16
@@ -164,14 +167,33 @@ def reference(data):
     return values
 
 
-def trial(arm, data, *, trace=None):
+def fixed_plan(arm):
+    """Screening already defers inactive rows before invoking the callback."""
+
+    def select(desc, context):
+        width = desc.certificate.metadata["uncertainty_dimension"]
+        compile_row = arm != "cuts" and (arm != "width" or width <= WIDTH)
+        strategy = Strategy.COMPILE if compile_row else Strategy.ORACLE
+        return StrategyDecision(strategy, arm, desc.cost.cone_score, None)
+
+    return select
+
+
+def trial(arm, data, *, trace=None, record_sizes=False):
+    """Run a fresh sequence. The unified comparison also records native LP sizes."""
     start = perf_counter()
+    policy = None
+    selector = None
     if arm in ("cost_aware", "rounds"):
         policy = CostAwarePromotionPolicy(
             incremental_highs=True, estimate_master_solves=arm == "rounds"
         )
-    elif arm == "unlimited":
+    elif arm in ("unlimited", "frozen"):
         policy = BudgetPromotionPolicy(max_batches=None, incremental_highs=True)
+    elif arm == "one_batch":
+        policy = BudgetPromotionPolicy(incremental_highs=True)
+    elif arm in ("full", "screened", "width", "cuts"):
+        selector = fixed_plan(arm)
     else:
         raise ValueError(arm)
     m, n = data.nominal.shape
@@ -184,18 +206,32 @@ def trial(arm, data, *, trace=None):
         )
         for i in range(m)
     ]
-    model = ResidualCompiler(
-        budget_promotion=policy, expected_resolves=solves, batch_budget=True
-    ).compile_problem(
+    compiler = ResidualCompiler(
+        strategy_selector=selector,
+        budget_promotion=policy,
+        expected_resolves=solves,
+        batch_budget=True,
+    )
+    compile_model = compiler.compile_problem
+    options = {}
+    if arm == "screened":
+        data.update(0, cost, demand)
+        compile_model = compiler.compile_screened_problem
+        options["solve_kwargs"] = {k: v for k, v in SOLVER.items() if k != "solver"}
+    model = compile_model(
         x=x,
         objective=cost @ x,
         atoms=atoms,
         base_constraints=data.base(x, demand),
         robust_tolerance=TOLERANCE,
         solver="HIGHS",
+        **options,
     )
-    reports, values, solutions = [], [], []
+    initial = {a.atom_id for a in atoms} - {a.atom_id for a in model.oracle_atoms}
+    reports, values, solutions, sizes = [], [], [], []
     for step in range(solves):
+        if arm == "frozen" and step == 1:
+            model._violation_counts.clear()
         data.update(step, cost, demand)
         values.append(
             model.solve(
@@ -204,13 +240,28 @@ def trial(arm, data, *, trace=None):
         )
         reports.append(model.solve_report)
         solutions.append(x.value.copy())
+        if record_sizes:
+            native = model._highs._highs
+            sizes.append((native.getNumRow(), native.getNumCol()))
         if step == 0:
             cold = perf_counter() - start
     total = perf_counter() - start
     # Keep independent checks and all analysis of diagnostic records untimed.
     worst = max(data.audit(i, y, values[i]) for i, y in enumerate(solutions))
     names = {atom.atom_id for atom in atoms}
-    installed = set()
+    installed = initial.copy()
+    if arm == "screened":
+        if model.screening_status != cp.OPTIMAL or len(model.screened_atoms) != m:
+            raise RuntimeError("missing nominal screen")
+        expected = {a.atom_id for a in model.screened_atoms if a.active}
+    elif arm == "full":
+        expected = names
+    elif arm == "width":
+        expected = {a.atom_id for a in atoms if a.uncertainty_dimension <= WIDTH}
+    else:
+        expected = set()
+    if initial != expected:
+        raise RuntimeError("unexpected initial plan")
     retained = 0
     for step, r in enumerate(reports):
         h = r.highs
@@ -257,6 +308,31 @@ def trial(arm, data, *, trace=None):
         raise RuntimeError("inconsistent final formulation")
     if trace is not None:
         trace.extend(reports)
+    promoted = len(installed) - len(initial)
+    later = promoted - len(reports[0].promotions)
+    batches = sum(r.highs.promotion_updates for r in reports)
+    if (
+        (policy is None and promoted)
+        or (arm == "frozen" and later)
+        or (arm == "one_batch" and batches > 1)
+    ):
+        raise RuntimeError("unexpected promotion")
+    extra = {}
+    if record_sizes:
+        timing = model.compilation_timing
+        extra = dict(
+            compiled=len(initial),
+            first_promotions=" ".join(
+                f"{p.atom_id}@{p.round_number}" for p in reports[0].promotions
+            ),
+            screening_seconds=timing.nominal_solve_seconds
+            + timing.screening_oracle_seconds,
+            verification_seconds=sum(
+                r.timing.final_verification_seconds for r in reports
+            ),
+            rows=" ".join(str(r) for r, _ in sizes),
+            cols=" ".join(str(c) for _, c in sizes),
+        )
     return values, dict(
         arm=arm,
         solves=solves,
@@ -266,12 +342,13 @@ def trial(arm, data, *, trace=None):
         rounds=sum(r.rounds for r in reports),
         cuts=sum(r.cuts_added for r in reports),
         final_cuts=retained,
-        promoted=len(installed),
-        later_promoted=len(installed) - len(reports[0].promotions),
+        promoted=promoted,
+        later_promoted=later,
         columns=sum(r.highs.promotion_columns for r in reports),
-        batches=sum(r.highs.promotion_updates for r in reports),
+        batches=batches,
         master_seconds=sum(r.timing.master_solve_seconds for r in reports),
         promotion_seconds=sum(r.timing.promotion_seconds for r in reports),
+        **extra,
     )
 
 

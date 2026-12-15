@@ -171,8 +171,16 @@ or isolating prediction accuracy.
 Even selecting the fastest of three measured promotion policies for free
 in hindsight would have saved only **2.1%** over simple promotion on the
 later [blending, routing and staffing workloads](benchmark_validation/budget/research.md#how-much-could-better-selection-save).
-That limit applies to those choices and inputs. It leaves open how well
-a fixed formulation or a different policy would perform.
+That limit applies to those choices and inputs.
+
+A [comparison on fresh inputs](benchmark_validation/budget/enforcement.md)
+added four fixed plans. In blending, simple promotion beat the fastest
+fixed plan in hindsight on 29 of 32 sequences. With small price changes,
+freezing after solve one performed just as well as continuing. With large
+changes, continuing saved 17% over freezing by paired geometric mean.
+In routing, compiling all eight robust rows up front beat simple promotion
+on every sequence. Choosing the initial plan can matter more than deciding
+which rows to promote later.
 
 ## Why the value of a row depends on other rows
 
@@ -272,8 +280,9 @@ how large a model each policy can handle before missing the deadline.
 Report missed updates and verification failures alongside elapsed time
 and peak memory. That practical benefit remains untested.
 
-The next step is the [common comparison against fixed strategies](benchmark_validation/budget/research.md#next-experiment).
-Extend the rotation experiment to longer absences and more resources.
+The [next experiment](benchmark_validation/budget/research.md#next-experiment)
+asks when to compile up front. To study removal, extend the rotation
+experiment to longer absences and more resources.
 Compare two continuations of the same history while a group stays slack,
 keeping its counterparts in one and rebuilding without them in the other.
 Account separately for the rebuild, the cost of carrying inactive rows

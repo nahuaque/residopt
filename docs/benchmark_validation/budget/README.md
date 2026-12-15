@@ -6,8 +6,9 @@ finished close to a hand-vectorized CVXPY LP. Each was faster on some
 instances. The [measurements](production.csv) are from one machine.
 
 The [research assessment](research.md) separates initial selection from
-later promotion and proposes a [comparison with fixed strategies](research.md#next-experiment)
-across four problem families.
+later promotion. The [unified comparison](enforcement.md) measures eight
+fixed and adaptive strategies on the same production, blending, routing
+and staffing sequences.
 The [cross-family study](families.md) compares cost-aware and unlimited
 incremental promotion on blending, routing and shift coverage problems.
 The [follow-up study](master_solves.md) estimates avoided master solves
