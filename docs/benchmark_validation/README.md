@@ -2,6 +2,10 @@
 
 ## Development version
 
+The [initial LP strategy experiment](budget/initial_plan.md) tests whether
+the size of a full counterpart predicts when to compile up front on new
+problem sizes, allocation models and procurement models.
+
 The [fixed and adaptive LP comparison](budget/enforcement.md) times eight
 policies across four families and isolates the value of continuing to
 promote rows after the first solve.

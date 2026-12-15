@@ -203,5 +203,8 @@ basis. The largest gains over screening came on wide, crowded repeated LPs.
 Screening alone beat the selector on all ten single-solve cases. When you
 already know that many wide rows will bind repeatedly, starting directly
 with adaptive promotion can save the nominal solve.
+The [initial plan experiment](../benchmark_validation/budget/initial_plan.md)
+compares the selector with a rule that skips screening and chooses
+between full compilation and unlimited incremental promotion.
 The [robust LP research assessment](../benchmark_validation/budget/research.md)
 examines when continuing to promote rows after the first solve pays off.

@@ -16,6 +16,7 @@ from residopt import (
     BudgetedLinearAtom,
     BudgetPromotionPolicy,
     CostAwarePromotionPolicy,
+    LPStrategySelector,
     ResidualCompiler,
     Strategy,
     StrategyDecision,
@@ -83,12 +84,11 @@ def _prices(rng, initial, spread, solves):
     return np.vstack([initial, initial * changes])
 
 
-def blending(rng, spread, solves):
-    # A unit blend must meet 36 minimum assays despite losses of potency.
+def blending(rng, spread, solves, *, m=36, n=40, narrow=8):
+    # A unit blend must meet minimum assays despite losses of potency.
     # The equal blend satisfies every limit, including worst-case losses.
-    m, n = 36, 40
     potency = rng.uniform(0.5, 1.5, (m, n))
-    width = np.resize([8, n], m)
+    width = np.resize([narrow, n], m)
     losses = potency * rng.uniform(0.1, 0.45, (m, n))
     losses[rng.permuted(np.tile(np.arange(n), (m, 1)), axis=1) >= width[:, None]] = 0
     worst = np.sort(losses, axis=1)
@@ -100,14 +100,13 @@ def blending(rng, spread, solves):
     )
 
 
-def routing(rng, spread, solves):
+def routing(rng, spread, solves, *, k=20, hubs=8, capacity=3.6):
     # Each commodity may split across parallel hubs. Transfer demand within
     # pairs to keep total flow fixed. Equal splitting is robustly feasible.
-    k, hubs = 20, 8
     routes = np.tile(np.eye(hubs), k)
     balance = np.repeat(np.eye(k), hubs, axis=1)
     losses = routes * rng.uniform(0.2, 0.6, routes.shape)
-    limits = np.full(hubs, 3.6)
+    limits = np.full(hubs, capacity)
     demand = np.ones((solves, k))
     shift = rng.uniform(-spread, spread, (solves - 1, k // 2))
     demand[1:, ::2] += shift
@@ -116,12 +115,12 @@ def routing(rng, spread, solves):
     return Instance(routes, losses, limits, costs, 1.3, balance, demand)
 
 
-def staffing(rng, spread, solves):
+def staffing(rng, spread, solves, *, periods=24):
     # Fractional shift allocations over a repeating day with absence risk.
-    hours = np.arange(24)
+    hours = np.arange(periods)
     start = np.repeat(hours, 3)
     duration = np.tile([4, 6, 8], len(hours))
-    active = (hours[:, None] - start) % 24 < duration
+    active = (hours[:, None] - start) % periods < duration
     losses = active * rng.uniform(0.15, 0.55, active.shape)
     required = rng.uniform(6, 11, len(hours))
     wages = duration * rng.uniform(0.8, 1.2, len(start))
@@ -179,9 +178,12 @@ def fixed_plan(arm):
     return select
 
 
-def trial(arm, data, *, trace=None, record_sizes=False):
+def trial(arm, data, *, trace=None, record_sizes=False, choose=None):
     """Run a fresh sequence. The unified comparison also records native LP sizes."""
     start = perf_counter()
+    if choose is not None:
+        arm = choose(data.losses)
+        decision_seconds = perf_counter() - start
     policy = None
     selector = None
     if arm in ("cost_aware", "rounds"):
@@ -192,6 +194,8 @@ def trial(arm, data, *, trace=None, record_sizes=False):
         policy = BudgetPromotionPolicy(max_batches=None, incremental_highs=True)
     elif arm == "one_batch":
         policy = BudgetPromotionPolicy(incremental_highs=True)
+    elif arm == "selector":
+        selector = LPStrategySelector()
     elif arm in ("full", "screened", "width", "cuts"):
         selector = fixed_plan(arm)
     else:
@@ -214,9 +218,10 @@ def trial(arm, data, *, trace=None, record_sizes=False):
     )
     compile_model = compiler.compile_problem
     options = {}
-    if arm == "screened":
+    if arm in ("screened", "selector"):
         data.update(0, cost, demand)
-        compile_model = compiler.compile_screened_problem
+        if arm == "screened":
+            compile_model = compiler.compile_screened_problem
         options["solve_kwargs"] = {k: v for k, v in SOLVER.items() if k != "solver"}
     model = compile_model(
         x=x,
@@ -250,6 +255,10 @@ def trial(arm, data, *, trace=None, record_sizes=False):
     worst = max(data.audit(i, y, values[i]) for i, y in enumerate(solutions))
     names = {atom.atom_id for atom in atoms}
     installed = initial.copy()
+    if arm == "selector":
+        arm = model.lp_selection.plan
+        if arm not in ("full", "screened"):
+            raise RuntimeError("expected full or screened on this sample")
     if arm == "screened":
         if model.screening_status != cp.OPTIMAL or len(model.screened_atoms) != m:
             raise RuntimeError("missing nominal screen")
@@ -318,9 +327,11 @@ def trial(arm, data, *, trace=None, record_sizes=False):
     ):
         raise RuntimeError("unexpected promotion")
     extra = {}
+    if choose is not None:
+        extra["decision_seconds"] = decision_seconds
     if record_sizes:
         timing = model.compilation_timing
-        extra = dict(
+        extra.update(
             compiled=len(initial),
             first_promotions=" ".join(
                 f"{p.atom_id}@{p.round_number}" for p in reports[0].promotions

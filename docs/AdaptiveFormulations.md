@@ -182,6 +182,13 @@ In routing, compiling all eight robust rows up front beat simple promotion
 on every sequence. Choosing the initial plan can matter more than deciding
 which rows to promote later.
 
+In a [follow-up on new dimensions and generators](benchmark_validation/budget/initial_plan.md),
+the same initial LP led to different timing winners under small and large
+updates in 25 of 80 pairs. On smaller blends with large price changes,
+continued promotion saved 27.7% against freezing but cost 10.8% more
+than full compilation. The value of revising an existing plan and the
+value of choosing that plan at the outset are separate questions.
+
 ## Why the value of a row depends on other rows
 
 Take two independent copies of the opening example, A and B, and
@@ -281,7 +288,7 @@ Report missed updates and verification failures alongside elapsed time
 and peak memory. That practical benefit remains untested.
 
 The [next experiment](benchmark_validation/budget/research.md#next-experiment)
-asks when to compile up front. To study removal, extend the rotation
+asks what the first few updates reveal. To study removal, extend the rotation
 experiment to longer absences and more resources.
 Compare two continuations of the same history while a group stays slack,
 keeping its counterparts in one and rebuilding without them in the other.

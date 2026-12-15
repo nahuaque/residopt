@@ -58,13 +58,25 @@ def cases():
 
 
 def compare_one(family, regime, seed, *, pilot=False):
-    data = generate(family, regime, seed)
+    return run_orders(
+        family,
+        regime,
+        seed,
+        generate(family, regime, seed),
+        orders(seed),
+        study.trial,
+        pilot=pilot,
+    )
+
+
+def run_orders(family, regime, seed, data, schedule, trial, *, pilot=False):
+    """Time fresh models against one reference path for the matched orders."""
     values = [study.reference(data)]
     rows = []
-    for repeat, order in enumerate(orders(seed)):
+    for repeat, order in enumerate(schedule):
         first = {}
         for position, arm in enumerate(order):
-            objectives, row = study.trial(arm, data, record_sizes=True)
+            objectives, row = trial(arm, data, record_sizes=True)
             values.append(objectives)
             first[arm] = row["first_promotions"]
             rows.append(
@@ -88,22 +100,27 @@ def compare_one(family, regime, seed, *, pilot=False):
 
 
 def compare(path):
+    measure(path, FAMILIES, cases(), compare_one, SEEDS)
+
+
+def measure(path, families, inputs, run, seeds):
     if path.exists():
         raise FileExistsError(path)
-    for family in FAMILIES:
-        compare_one(family, "large", 42, pilot=True)
+    block = len(families) * len(study.REGIMES)
+    for family in families:
+        run(family, "large", 42, pilot=True)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", newline="") as stream:
         writer = None
-        for index, key in enumerate(cases(), 1):
-            rows = compare_one(*key)
+        for index, key in enumerate(inputs, 1):
+            rows = run(*key)
             if writer is None:
                 writer = csv.DictWriter(stream, fieldnames=rows[0], lineterminator="\n")
                 writer.writeheader()
             writer.writerows(rows)
             stream.flush()
-            if index % 8 == 0:
-                print(f"Finished {index // 8}/{SEEDS} seed blocks", flush=True)
+            if index % block == 0:
+                print(f"Finished {index // block}/{seeds} seed blocks", flush=True)
 
 
 def validate_trial(row, data):
@@ -179,8 +196,13 @@ def validate_trial(row, data):
 
 def paired(rows):
     """Require the complete balanced design and reduce only within inputs."""
+    return paired_design(rows, cases(), generate, orders, ARMS, validate_trial)
+
+
+def paired_design(rows, inputs, generate, orders, arms, validate):
+    """Audit the shared controls before aggregating any repeated measurements."""
     groups = defaultdict(dict)
-    expected = set(cases())
+    expected = set(inputs)
     for row in rows:
         key = row["family"], row["regime"], int(row["seed"])
         trial = int(row["repeat"]), row["arm"]
@@ -193,14 +215,14 @@ def paired(rows):
     for key, block in groups.items():
         data = generate(*key)
         schedule = list(orders(key[-1]))
-        if len(block) != len(ARMS) * len(schedule):
+        if len(block) != len(arms) * len(schedule):
             raise ValueError("missing trials")
         for i, sequence in enumerate(schedule):
             for position, arm in enumerate(sequence):
                 row = block.get((i, arm))
                 if row is None or int(row["position"]) != position:
                     raise ValueError("incorrect trial order")
-                validate_trial(row, data)
+                validate(row, data)
             if (
                 block[i, "frozen"]["first_promotions"]
                 != block[i, "unlimited"]["first_promotions"]
@@ -208,7 +230,7 @@ def paired(rows):
                 raise ValueError("unmatched first solve")
         times = {
             a: median(float(block[i, a]["total_seconds"]) for i in range(len(schedule)))
-            for a in ARMS
+            for a in arms
         }
         times["best_fixed"] = min(times[a] for a in FIXED)
         results[key] = times
@@ -217,24 +239,35 @@ def paired(rows):
 
 def contrast(times, arm, baseline):
     """Stratified paired bootstrap, drawing both update sizes together."""
+    yield from paired_contrasts(times, arm, baseline, {f: f for f in FAMILIES})
+
+
+def paired_contrasts(times, arm, baseline, strata, *, pools=None):
+    """Map each shape to a family, resampling all its variants together."""
     rng = np.random.default_rng(99)
-    pooled = []
-    for family in FAMILIES:
-        seeds = sorted(s for f, r, s in times if f == family and r == "small")
-        pairs = [[times[family, r, s] for r in study.REGIMES] for s in seeds]
+    samples = {}
+    blocks = {}
+    for shape, family in strata.items():
+        seeds = sorted(s for f, r, s in times if f == shape and r == "small")
+        if family not in samples:
+            samples[family] = seeds, rng.integers(len(seeds), size=(10000, len(seeds)))
+        expected, indices = samples[family]
+        if seeds != expected:
+            raise ValueError("unmatched seeds within family")
+        pairs = [[times[shape, r, s] for r in study.REGIMES] for s in seeds]
         ratios = np.array([[p[arm] / p[baseline] for p in pair] for pair in pairs])
-        indices = rng.integers(len(seeds), size=(10000, len(seeds)))
         logs = np.log(ratios)[indices]
-        pooled.append((ratios, logs))
+        blocks[shape] = (ratios, logs)
         for i, regime in enumerate(study.REGIMES):
-            yield interval(family, regime, ratios[:, i], logs[:, :, i])
-        yield interval(family, "both", ratios, logs)
-    yield interval(
-        "all",
-        "both",
-        np.vstack([ratios for ratios, _ in pooled]),
-        np.concatenate([logs for _, logs in pooled], axis=1),
-    )
+            yield interval(shape, regime, ratios[:, i], logs[:, :, i])
+        yield interval(shape, "both", ratios, logs)
+    for name, shapes in {**(pools or {}), "all": strata}.items():
+        yield interval(
+            name,
+            "both",
+            np.vstack([blocks[s][0] for s in shapes]),
+            np.concatenate([blocks[s][1] for s in shapes], axis=1),
+        )
 
 
 def interval(family, regime, ratios, logs):

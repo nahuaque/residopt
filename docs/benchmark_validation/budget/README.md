@@ -8,7 +8,9 @@ instances. The [measurements](production.csv) are from one machine.
 The [research assessment](research.md) separates initial selection from
 later promotion. The [unified comparison](enforcement.md) measures eight
 fixed and adaptive strategies on the same production, blending, routing
-and staffing sequences.
+and staffing sequences. The [initial plan study](initial_plan.md) tests
+a size rule on fresh dimensions and two new generators, with the
+existing LP selector as a timed competitor.
 The [cross-family study](families.md) compares cost-aware and unlimited
 incremental promotion on blending, routing and shift coverage problems.
 The [follow-up study](master_solves.md) estimates avoided master solves

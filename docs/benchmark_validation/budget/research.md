@@ -21,9 +21,10 @@ paired geometric means and hold the first solve fixed within each pair.
 | Does continued revision pay? | [Sometimes](#what-changes-with-incremental-promotion). With insertion, continued promotion won 35 of 54 pairs in the original product mixes and [76 of 128](enforcement.md#breakdown-by-update-size) across four families. |
 | Does forecasting the savings improve on a simple rule? | [No consistent speedup](#does-estimating-avoided-master-solves-help) over promoting each eligible row on its second violation, with no batch limit. |
 | Does revision beat the best fixed choice across families? | [It depends on the workload](#adaptive-and-fixed-enforcement). Unlimited promotion beat the fastest measured fixed strategy on 29 of 32 blending sequences and none of the 32 routing sequences. |
+| Can size alone predict when to compile? | [Only partly](#choosing-before-solve-one). On 160 fresh sequences a size rule beat unlimited promotion by 5.3% overall but took 1.0% longer than full compilation. |
 
-**Research priority.** Test whether observable features can predict
-[when to compile up front and when to keep adapting](#next-experiment).
+**Research priority.** Test whether [observing the first few updates](#next-experiment)
+improves on deciding from the initial LP alone.
 The evidence so far comes from synthetic continuous LPs on one machine.
 Performance on industrial workloads and the separate contribution of
 richer certificate labels remain open questions.
@@ -292,14 +293,38 @@ production, 0.904 for blending, 1.228 for routing and 1.027 for staffing.
 Choosing that baseline requires seeing the outcomes. The cost-aware
 policy remained close to unlimited at 1.002× (0.997–1.006).
 
+## Choosing before solve one
+
+The [initial plan study](initial_plan.md) resized the four families and
+added allocation and procurement at two uncertainty widths each. The
+rule compiles up front if the number of auxiliary variables is at most
+the larger of 192 and twice the decision count. Otherwise it uses
+unlimited incremental promotion. The timed rule took 0.872× the time of
+the existing LP selector, 0.947× unlimited and 1.010× full compilation
+(95% interval 0.998–1.022). The rule remains experimental.
+
+Full compilation beat unlimited on every resized routing sequence.
+The previous blending advantage did not carry over to smaller blends.
+With large price changes, continued promotion saved 27.7% over freezing
+but took 10.8% longer than full compilation. Keeping a plan open to
+revision can help even when a different initial plan would be better.
+
+The faster method changed with the update size on 25 of 80 starting
+LPs. Requiring a single choice for both continuations cost at least
+1.3% overall on the measured medians, even with hindsight. This
+[comparison](initial_plan.md#what-can-the-starting-lp-tell-us) includes
+timing noise and applies only to full and unlimited.
+
 ## Next experiment
 
-Can a cheap initial decision capture the advantage of full compilation
-in routing while retaining the gains from adapting in blending? Test
-an explicit rule on unseen model sizes and generators. Charge for its
-features, compare against the [same eight policies](enforcement.md#what-we-compared)
-and keep the paired freeze control. The current families differ in
-several ways, so their rankings alone cannot identify a causal feature.
+Can the first few updates tell us when to finish compiling the remaining
+rows? Compare a policy that starts on cuts and revisits that choice once
+against full compilation, unlimited promotion and the size rule. Use only
+past observations, charge for the initial solves and any insertion, and
+keep the same independent checks. Include fresh sizes and pairs with
+identical early histories that later diverge. Wide procurement is a
+useful test because the faster method changed with update size on nine
+of ten starting LPs.
 
 ### Workload hypotheses to test
 
