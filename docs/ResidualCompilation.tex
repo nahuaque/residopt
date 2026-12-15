@@ -9,13 +9,22 @@
 \usepackage{enumitem}
 \usepackage{array}
 \usepackage{booktabs}
+\usepackage{tikz}
+\usepackage{placeins}
 \usepackage[hidelinks]{hyperref}
 \usepackage{orcidlink}
 \usepackage{cleveref}
 \usepackage[final]{microtype}
 \usepackage{csquotes}
 
+\hypersetup{
+  pdftitle={Residual Compilation for Robust Optimization},
+  pdfsubject={Rewrite guarantees and formulation choice across repeated solves},
+  pdfauthor={Lorand Bruhacs}
+}
 \setlength{\emergencystretch}{3em}
+\setcounter{tocdepth}{1}
+\setlength{\bibsep}{4pt plus 1pt minus 1pt}
 \numberwithin{equation}{section}
 \allowdisplaybreaks
 \newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
@@ -53,155 +62,188 @@
 \DeclareMathOperator{\diag}{diag}
 \DeclareMathOperator{\epi}{epi}
 
-\title{Certificate-Aware Compilation of Robust Counterparts via Enriched Residuation}
+\title{Residual Compilation for Robust Optimization\\[0.35em]
+\large Rewrite guarantees and formulation choice across repeated solves}
 \author{Lorand Bruhacs\,\orcidlink{0009-0004-6751-0715}}
-\date{\normalsize Preprint, \today\,\href{https://doi.org/10.5281/zenodo.21197063}{10.5281/zenodo.21197063}}
+\date{\normalsize Revision draft, 15 December 2026\\
+\small Earlier preprint \href{https://doi.org/10.5281/zenodo.21197063}{doi:10.5281/zenodo.21197063}}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-Robust optimization asks for decisions that remain valid across an uncertainty
-class. This paper identifies a residual compilation principle behind many
-tractable reformulations. Categorically, an existential aggregation followed by
-a universal aggregation has a canonical residual envelope; in optimization
-language, that envelope is the safe side of weak minimax, with standard
-exactness conditions deciding when it preserves the original value. For
-structured uncertainty, the envelope is often closed form or a small conic
-certificate. We turn this observation into a compiler discipline: each robust
-atom receives an exact, upper-envelope, or relaxation certificate, and exact
-certificates preserve feasibility and value. The practical claim is not generic
-speedup but selective compilation: decide which atoms to rewrite, which to
-leave to pessimizing oracles, and how to combine them soundly. We develop
-compiler targets for Wasserstein duals, divergence duals, ellipsoidal support
-functions, and quadratic uncertainty certificates, then report a prototype
-methodology and prototype-scale synthetic benchmark evidence for the cost model
-underlying partial compilation.
+When should a compiler replace the scenario cuts of a robust constraint
+with its exact counterpart? We call this change promotion. We use enriched
+residuation to organize rewrite guarantees and give a projection invariant
+that preserves the optimality argument under revision of budgeted linear
+programs.
+
+Promotion can delay discovery of a decisive cut in another row. We
+construct a continuous LP in which promotion raises the number of master
+solves on the next update from two to $m+1$. This ratio is sharp for
+unique master solutions when the remaining row has $m$ possible cuts
+and separation retains one worst scenario per violated row per round.
+A different objective reverses the preferred decision. Even randomization
+cannot bound the worst-case ratio to the better of two frozen plans if
+the compiler must choose between them before seeing the update.
+Allowing one further promotion limits the ratio to $6/5$ on this family.
+
+Elapsed time also depends on the cost of editing the master. On 54
+synthetic production sequences, continuing promotion after solve one
+took 33.4\% more time than freezing the plan when each change rebuilt
+the native LP. With incremental insertion it took 7.8\% less. In a
+separate comparison, continued promotion beat the fastest of four fixed
+policies in hindsight on 29 of 32 blending sequences and none of 32
+routing sequences.
 \end{abstract}
 
-\tableofcontents
+{\small\renewcommand{\addvspace}[1]{\vskip 3pt}\tableofcontents}
+\clearpage
 
 \section{Introduction}
 \label{sec:intro}
 
-Robust optimization sits between modeling language and solver language. A
-modeler describes decisions that must survive adversarial perturbations, but the
-solver sees only a finite deterministic problem, a conic epigraph, or an
-iterative oracle loop. Much of the craft is translational: deciding which
-uncertainty descriptions can be rewritten safely, which need conservative
-treatment, and which remain live adversarial subproblems. This paper treats
-that translation as a compiler problem.
+A production planner changes two product margins and solves the same
+capacity model again. The uncertain resource limits have not changed.
+Should the solver keep the adverse scenarios it found yesterday, or
+should it now install a finite description of every scenario for one
+of those limits?
 
-Many robust optimization problems have the form
+Consider nonnegative quantities $x,y$ with nominal resource use $x+y$.
+Either unit requirement can double, with at most one unit of total
+deviation. The robust condition is
 \[
-\min_{a\in A}\ \sup_{b\in B_x}\ \Phi_x(a,b),
+  x+y+\max(x,y)\le 12.
 \]
-or, in feasibility form,
-\[
-\exists a\ \forall b\in B_x:\quad \Phi_x(a,b)\le 0.
-\]
-The practical question is not only whether the problem is convex, but whether
-the universal scope can be compiled away. Classical robust optimization answers
-this question in many special cases: Wasserstein ambiguity balls have dual
-penalties, ellipsoidal uncertainty has support functions, and single quadratic
-uncertainty constraints have S-lemma certificates. These facts are usually
-proved separately.
+A compiler can impose $2x+y\le12$ and $x+2y\le12$ immediately.
+Alternatively, start with $x+y\le12$ and maximize $x$. The candidate
+$(12,0)$ exposes the first missing inequality. The revised optimum
+$(6,0)$ passes both. Maximizing $x$ again needs no new cut, even though
+the resource binds. Switching to $y$ exposes the second inequality at
+$(0,12)$. After that cut, the master already represents the entire row.
+A rule that installs an extended formulation on the second violation
+would save no further separation rounds here. On a wider row the same
+two violations can leave many scenarios unseen.
 
-The point of this paper is that the successful cases share one algebraic
-pattern. A left Kan extension acts as an existential weighted aggregation; a
-right Kan extension acts as a universal weighted aggregation. In any closed
-enriched setting there is a canonical comparison
-\[
-\Lan_{Q\resid P}F\longrightarrow \Ran_Q(\Lan_PF),
-\]
-where $Q\resid P$ is a residual weight. In the completed min-plus base
-$\Rmin=(\Rbar,\ge,+,0)$, this comparison is exactly weak minimax. Exactness of
-the comparison is a Beck--Chevalley condition; in ordinary convex analysis it is
-verified by Sion-type hypotheses. Once exactness is known, the nested robust
-problem is replaced by a single residual envelope.
+With two rows, even the sign of the saving can be surprising. A candidate
+that violates both rows may expose a single scenario of the second row
+that settles the entire problem. Enforcing the first row exactly can
+exclude that candidate. The same oracle may then discover the decisive
+scenario last. We show that the extra work can grow without bound even
+when the stronger master gives a strictly better initial objective bound.
 
-\paragraph{Novelty claim.}
-The Wasserstein, ellipsoidal, divergence, and S-lemma counterparts below are
-classical robust counterparts, not new duality theorems. The contribution is the
-compiler calculus around them: an enriched residual comparison explaining the
-template shape, a certificate discipline recording exact versus conservative
-rewrites, and a compositional law for nested uncertainty scopes.
+This example separates three questions. What does a rewrite guarantee
+on the declared domain? Which representation is currently in the
+solver? Has the returned decision been checked against the original
+constraint? The first answer can stay fixed while the second changes
+on every solve. A favorable answer to the first question alone tells
+us little about the third.
+
+\paragraph{Mathematical setting.}
+Let $a$ be a decision, $b$ an uncertain input and $x$ an instance
+index. Consider the robust value $\inf_a\sup_b\Phi_x(a,b)$. For
+finite costs write $\Phi_x(a,b)=F(a)+P(a,b)-Q(b,x)$. The residual weight
+$(Q\resid P)(a,x)=\sup_b(P(a,b)-Q(b,x))$ isolates the adversarial
+part of the cost. Enriched residuation supplies a comparison
+\[
+  \Lan_{Q\resid P}F\longrightarrow\Ran_Q(\Lan_PF).
+\]
+The left side chooses $a$ before seeing $b$. The right side minimizes
+separately at each $b$ before taking the worst value. Weak minimax
+orders the two costs. Equality permits exchanging the aggregations
+at the level of values. A different question, often sufficient
+in applications, asks whether a finite epigraph represents the inner
+supremum exactly for each decision. We use standard duality results
+to discharge that obligation. The LP experiments need only this
+second kind of exactness.
 
 \paragraph{Contributions.}
-\begin{enumerate}[leftmargin=*, itemsep=0.35ex]
-\item We state the residual alternation comparison as \Cref{thm:residual-comparison}
-and spell out its completed min-plus interpretation.
-\item We prove a residual-composition law, \Cref{prop:residual-composition},
-which gives certificate propagation for sequentially composed uncertainty
-scopes.
-\item We give a local \BC{} exactness definition and a concrete finite-valued
-Sion criterion.
-\item We formulate residual certificates and a soundness theorem for compiler
-outputs, distinguishing exact rewrites from upper envelopes and relaxations.
-\item We derive residual compiler rules for Wasserstein--1 duals, ellipsoidal
-linear objectives and constraints, and quadratic payloads over ellipsoids.
-\item We implement a first prototype and benchmark methodology for cost-modeled
-partial compilation: compile cheap exact atoms, leave expensive or
-ill-structured atoms to oracle/cutting-plane methods, and choose by an explicit
-cost model.
+\begin{enumerate}[leftmargin=*,itemsep=0.25ex]
+\item We organize classical robust counterparts by their scope and
+guarantee, including how one-sided bounds propagate through monotone
+contexts (\Cref{sec:closed-weights,sec:exactness,sec:certificates}).
+\item We implement the compiler in \textsc{ResidOpt}. We give an
+enforcement contract for a shared master and identify
+the invariant that permits revising individual rows across updates
+(\Cref{sec:prototype-methodology,sec:online}). The online choice belongs
+to the compiler. The decision maker still commits before uncertainty
+is revealed.
+\item We prove a sharp bound on the increase in master solves caused
+by an exact promotion. Two continuations of the same history give a
+competitive lower bound for a single decision and show how a second
+promotion can avoid the loss (\Cref{sec:gap}).
+\item We isolate the cost of continuing to revise a formulation, compare
+whole policies and measure the limits of choosing from a shared history
+(\Cref{sec:lp-evidence}). Full compilation is a timed competitor. In
+some families it wins decisively.
 \end{enumerate}
-The categorical comparison explains why the residual envelope exists; the
-certificate layer determines whether using it is exact, conservative, or merely
-relaxed.
 
-\paragraph{Scope.}
-Residual compilation does not make hard problems easy in general. It moves the
-difficulty into (i) computing the residual weight and (ii) verifying exactness.
-The useful cases are exactly those where geometry supplies a tractable residual:
-support/gauge functions, Kantorovich duals, divergence conjugates, or conic
-certificates.
+We study the management of equivalent representations.
+Classical minimax, support functions, conic reformulations and hybrid
+cutting-plane methods supply the ingredients. The LP studies hold the
+certificate class fixed, so they cannot measure the independent value of
+having richer certificate labels. Readers interested in implementation
+can start with \Cref{def:certificate,sec:online}. The appendices give
+the analytical templates and the earlier conic experiments.
 
-\paragraph{How to read the paper.}
-Readers focused on optimization systems can read \Cref{sec:related-work},
-\Cref{sec:certificates}, and \Cref{sec:prototype-methodology} first, treating the
-enriched calculus as the certificate discipline behind the compiler. Readers
-focused on category theory can read \Cref{sec:closed-weights,sec:exactness} as
-the formal spine; the later conic and benchmark sections instantiate that spine
-in robust optimization.
-
-\section{Related Work and Positioning}
+\section{Related work and positioning}
 \label{sec:related-work}
 
-Classical robust optimization studies the passage from uncertain constraints to
-deterministic robust counterparts; see
-\citet{BenTalElGhaouiNemirovski2009} and the budget-uncertainty model of
-\citet{BertsimasSim2004}. Automatic robust modeling systems are the closest
-systems lineage. YALMIP uses filters based on duality, enumeration, explicit
-norm maximization, and conservative polynomial
-relaxations~\citep{Lofberg2012}; ROME, RSOME, ROmodel, ROC++, and
-JuMP/JuMPeR-style tools implement variants of the pipeline ``recognize an
-uncertainty set, derive a tractable counterpart, send a finite model to a
-solver''~\citep{GohSim2011,ChenSimXiong2020,WiebeMisener2021,VayanosJinElissaios2020,DunningHuchetteLubin2017}.
+Robust counterparts express uncertain constraints as deterministic
+ones \citep{BenTalElGhaouiNemirovski2009}. Our experiments use the
+budgeted uncertainty model of \citet{BertsimasSim2004}. Automatic
+modeling systems recognize geometry and choose representations.
+YALMIP uses duality, enumeration, norm maximization and conservative
+polynomial relaxations \citep{Lofberg2012}. Other relevant modeling
+systems include ROME, RSOME, ROmodel, ROC++ and JuMP
+\citep{GohSim2011,ChenSimXiong2020,WiebeMisener2021,VayanosJinElissaios2020,DunningHuchetteLubin2017}.
 ROmodel exposes both reformulation and cutting-plane solvers inside a modeling
 system~\citep{WiebeMisener2021}. JuMPeR allows constraint-specific oracles
 to reformulate constraints before solving and to add cuts to the same master
-after a solve~\citep{JuMPeROracles}. \citet{BertsimasDunningLubin2014}
+after a solve~\citep{JuMPeROracles}. \citet{FischettiMonaci2012} compare
+compact formulations with robustness cuts. \citet{BertsimasDunningLubin2016}
 compare performance across problem classes and run the two whole-problem
-methods in parallel. Our question concerns the choice for each atom in one
-master. The certificate calculus in \Cref{sec:certificates} records the
-scope and guarantee of a candidate rewrite. A cost rule chooses among
-admissible ways of enforcing the constraint.
+methods in parallel. The present experiments ask when to revise the
+representation of a constraint after other rows and earlier solves
+have already changed the master.
+
+Long cutting-plane runs are classical. \citet[p.~71]{Shapiro2011}
+discusses an exponential worst case for Kelley's method. The choice of
+cut at a given candidate also matters, as in geometric cut selection
+for Benders decomposition \citep{HosseiniTurner2025}. A closely related
+comparison arises in branch-and-bound. \citet{ShahDeyMolinaro2026} show
+that one cut can improve the LP bound and cause exponential growth in
+the tree under full strong branching. In \Cref{sec:gap} we compare
+two nested initial relaxations of the same continuous LP. We hold the
+separation rule fixed and count master solves. Strengthening changes
+which candidates reach the oracle.
+
+The starting decision is an instance of algorithm selection
+\citep{Rice1976}. \citet{MitraiDaoutidis2024} learn how many cuts to
+include when initializing a decomposition method. Once solving begins,
+the compiler observes only the
+trajectory of its installed formulation. Earlier decisions also change
+the cost of later actions. Related work on repeated stochastic programs
+reuses dual solutions to generate Benders cuts across sample average
+approximation replications \citep{KothariLuedtke2026}. Here the uncertain
+rows stay fixed. We retain their valid scenario inequalities and can
+replace a subset of them by an exact description of the entire row.
 
 Optimization modeling already has a compiler tradition. Disciplined convex
 programming automated recognition and conic rewriting
-\citep{GrantBoydYe2006,DiamondBoyd2016}; CVXPY reductions and MathOptInterface
+\citep{GrantBoydYe2006,DiamondBoyd2016}. CVXPY reductions and MathOptInterface
 bridges make rewriting a first-class modeling-system operation
-\citep{AgrawalVerschuerenDiamondBoyd2017,LegatDowsonGarciaLubin2020}; and
+\citep{AgrawalVerschuerenDiamondBoyd2017,LegatDowsonGarciaLubin2020}.
 YALMIP's automatic dualization exposes primal--dual conic orientation as a
 software transformation~\citep{Lofberg2009Dualize}. Disciplined saddle
 programming (DSP) and the conic-representable saddle programming calculus of
 \citet{JuditskyNemirovski2021} are especially close. DSP extends disciplined
 convex programming to convex--concave saddle problems and automates conic
-dualization \citep{SchieleLuxenbergBoyd2023}; related CVXPY work automates
+dualization \citep{SchieleLuxenbergBoyd2023}. Related CVXPY work automates
 robust empirical risk minimization through support functions and dualization
-\citep{LuxenbergMalikLiSinghBoyd2023}. The differentiators here are explicit
-exact/upper-envelope/relaxation certificates and empirically validated
-cost-based compile-or-oracle decisions. Disciplined parametrized programming is
+\citep{LuxenbergMalikLiSinghBoyd2023}. We separate
+the admissibility of a template from its cost on a given workload.
+Disciplined parametrized programming is
 also relevant because repeated solves depend on what can be cached after
 canonicalization~\citep{AgrawalAmosBarrattBoydDiamondKolter2019}.
 
@@ -221,23 +263,29 @@ closely related to Willerton's categorical account of the Legendre--Fenchel
 transform~\citep{Willerton2015}. Categorical treatments of Kantorovich and
 Wasserstein structure, such as \citet{FritzPerrone2017,FritzPerrone2018},
 explain why transport duals naturally fit into enriched and monadic language.
-This paper is narrower: it uses the enriched calculus to organize robust
-counterpart compilation and its exactness certificates.
+Here the calculus organizes the guarantees attached to candidate rewrites.
 
-\section{Closed Weights and Residual Compilation}
+\section{Closed weights and residual compilation}
 \label{sec:closed-weights}
 
-Let $\V$ be a complete, cocomplete, symmetric monoidal closed category with
-tensor $\otimes$ and internal hom $[-,-]$. For small $\V$-categories $A,B,X$, a
-weight or profunctor $P:A\profto B$ acts on a payload $F:A\to\V$ by the weighted
-colimit
+Let $\V$ be a complete, cocomplete, symmetric monoidal closed category
+with tensor $\otimes$ and internal hom $[-,-]$. For small
+$\V$-categories $A,B,X$, write $P:A\profto B$ for a functor
+$A^{\mathrm{op}}\otimes B\to\V$. Its weighted colimit acts on a
+payload $F:A\to\V$ by
 \[
 (\Lan_PF)(b)=(P\wact F)(b):=\int^{a\in A}P(a,b)\otimes F(a).
 \]
-A weight $Q:B\profto X$ acts universally by the weighted limit
+For the universal action use a weight of the opposite variance,
+$Q:B\otimes X^{\mathrm{op}}\to\V$, with the arguments written in that
+order. For $G:B\to\V$ its weighted limit is
 \[
 (\Ran_QG)(x):=\int_{b\in B}[Q(b,x),G(b)].
 \]
+Thus $P(a,-)$ and $Q(-,x)$ are both covariant in $B$. The internal
+hom reverses the variance of $Q$, giving a covariant result in $X$.
+For the scalar examples one may take discrete enriched indexing
+categories and impose convexity and topology separately.
 
 \begin{definition}[Completed min-plus base]
 The optimization base used for scalar costs is
@@ -257,17 +305,17 @@ p\dotminus(+\infty)=-\infty,\qquad
 (+\infty)\dotminus q=+\infty\ (q<+\infty),\qquad
 p\dotminus(-\infty)=+\infty\ (p>-\infty),
 \]
-and $(-\infty)\dotminus q=-\infty$. Thus the ambiguous expression
-$+\infty-(+\infty)$ is not ordinary arithmetic; as a residuum it is
-$-\infty$. These conventions are what make $+\infty$-valued indicators behave
-correctly: points outside an uncertainty set contribute $-\infty$ to a
-supremum.
+and $(-\infty)\dotminus q=-\infty$. In particular,
+$(+\infty)\dotminus(+\infty)=-\infty$. Thus a $+\infty$-valued
+indicator outside the uncertainty set excludes that point from
+the supremum whenever the set is nonempty.
 
-We use extended addition only in residuated normal forms. Ambiguous endpoint
-sums such as $+\infty+(-\infty)$ are not evaluated as ordinary arithmetic. In
-compiler templates, expressions are first reduced through $p\dotminus q$ or
-through a support/dual certificate, after which the emitted finite or conic
-model contains no ambiguous endpoint arithmetic.
+The tensor is ordinary addition on finite costs. To preserve numerical
+infima in each argument it takes $+\infty$ as absorbing, including
+$(+\infty)+(-\infty)=+\infty$. In the absence of $+\infty$, a
+$-\infty$ summand gives $-\infty$. The residuum above uses this tensor.
+Compiler templates reduce indicators through residuation before emitting
+finite solver data.
 \end{definition}
 
 In $\Rmin$, the two Kan actions become the familiar formulas
@@ -279,7 +327,7 @@ In $\Rmin$, the two Kan actions become the familiar formulas
 with numerical inequalities written in the usual order.
 
 \begin{definition}[Right residual weight]
-For $P:A\profto B$ and $Q:B\profto X$, define
+For $P:A\profto B$ and $Q:B\otimes X^{\mathrm{op}}\to\V$, define
 \[
 (Q\resid P):A\profto X
 \]
@@ -308,28 +356,22 @@ Pointwise, this is the map
 \longrightarrow
 \int_b\left[Q(b,x),\int^aP(a,b)\otimes F(a)\right].
 \]
-In $\Rmin$, if
+In $\Rmin$ this comparison reads
 \[
-\Phi_x(a,b):=(P(a,b)\dotminus Q(b,x))+F(a),
+ \inf_a\left\{F(a)+\sup_b(P(a,b)\dotminus Q(b,x))\right\}
+ \ \ge\
+ \sup_b\left\{\left(\inf_a(P(a,b)+F(a))\right)\dotminus Q(b,x)\right\}.
 \]
-with ordinary subtraction in the finite-valued case, then $\chi_{F,x}$ is the
-usual weak minimax inequality
+For finite $P,Q,F$, writing $\Phi_x(a,b)=P(a,b)-Q(b,x)+F(a)$ gives
+the usual weak minimax inequality
 \[
-\sup_b\inf_a\Phi_x(a,b)\le \inf_a\sup_b\Phi_x(a,b).
+ \sup_b\inf_a\Phi_x(a,b)\le \inf_a\sup_b\Phi_x(a,b).
 \]
 \end{theorem}
 
 \begin{proof}
-Fix $x$. The displayed map is the standard coend-calculus comparison
-\[
-\int^a [Q(b,x),P(a,b)]\otimes F(a)
-\longrightarrow
-\left[Q(b,x),\int^a P(a,b)\otimes F(a)\right]
-\]
-integrated over $b$ by the end, obtained from the cotensor/internal-hom
-adjunction and the universal properties of ends and coends; see
-\citet{Loregian2015} for the general construction. Concretely, the end
-projection gives, for each $a,b$,
+Fix $x$. We use the universal properties of ends and coends
+\citep{Loregian2015}. For each $a,b$ the end projection gives
 \[
 \left(\int_{b'}[Q(b',x),P(a,b')]\right)\otimes F(a)
 \to [Q(b,x),P(a,b)]\otimes F(a).
@@ -345,18 +387,19 @@ and the coend injection gives
 \to
 \left[Q(b,x),\int^aP(a,b)\otimes F(a)\right].
 \]
-The universal property of the coend identifies the two legs associated with any
-morphism in $A$, and the universal property of the end enforces naturality in
-$b$; this is exactly the dinaturality/naturality condition in the cited
-coend-calculus comparison. In $\Rmin$, coends are infima, ends are suprema, and
+The composite is dinatural in $a$ by the coend injections and in $b$
+by the end projections and naturality of the strength. It therefore
+factors through the coend in $a$ and into the end in $b$. Each step is
+natural in $x$ and $F$. In $\Rmin$, coends are infima, ends are suprema, and
 the categorical arrow points in the reverse numerical order, yielding the
-displayed weak minimax inequality.
+displayed comparison. For finite costs the translations by $F(a)$ and
+$-Q(b,x)$ commute with the corresponding suprema and infima.
 \end{proof}
 
 \begin{proposition}[Compositional residuals]
 \label{prop:residual-composition}
-Let $P:A\profto B$, $Q:B\profto C$, and $S:C\profto X$ be weights. Define their
-profunctor composite by
+Let $P:A\profto B$, $Q:B\otimes C^{\mathrm{op}}\to\V$ and
+$S:C\otimes X^{\mathrm{op}}\to\V$. Define the universal weights' profunctor composite by
 \[
 (Q;S)(b,x):=\int^{c\in C}Q(b,c)\otimes S(c,x).
 \]
@@ -387,7 +430,7 @@ closedness, and Fubini for ends,
 \end{aligned}
 \]
 Since tensoring preserves colimits separately, the contravariant internal hom
-$[-,P(a,b)]$ sends the coend defining $(Q;S)(b,x)$ to the corresponding end:
+$[-,P(a,b)]$ sends the coend defining $(Q;S)(b,x)$ to the corresponding end, giving
 \[
 \left[\int^{c}Q(b,c)\otimes S(c,x),P(a,b)\right]
 \cong
@@ -399,20 +442,17 @@ Thus the last display is
 \]
 \end{proof}
 
-Operationally, \Cref{prop:residual-composition} says that nested uncertainty
-penalties can be normalized before template matching. If $Q$ and $S$ are both
-support-function-type uncertainty weights, their composite $Q;S$ is the single
-uncertainty weight whose residual is obtained by one support calculation.
-Certificate labels then attach to the normalized composite residual rather
-than to a syntactic nesting.
+For example, let $Q(b,c)$ indicate membership of $b$ in a set $U_c$
+and $S(c,x)$ membership of $c$ in $V_x$, using cost zero for membership
+and $+\infty$ otherwise. Their composite indicates membership of $b$
+in $\bigcup_{c\in V_x} U_c$. For a linear payload the nested supremum
+is the support of this union. Whether it has a small representation
+depends on the sets.
 
 \begin{remark}[Scope of composition]
 \Cref{prop:residual-composition} concerns sequentially composed uncertainty
-weights with no intervening decision variable. In robust optimization terms, it
-organizes support-function and set-operation calculus, and it propagates
-certificate labels through such compositions. It does not collapse adjustable
-or multi-stage robust programs with a decision between adversarial scopes; those
-min--max--min structures require separate approximation or policy classes.
+weights with no intervening decision variable. A decision between two
+adversarial scopes introduces a separate policy or recourse problem.
 \end{remark}
 
 \begin{remark}[What is compiled]
@@ -420,12 +460,12 @@ The residual side is the compiled envelope
 \[
 \Lan_{Q\resid P}F(x)=\inf_a\left\{F(a)+\sup_b(P(a,b)\dotminus Q(b,x))\right\}
 \]
-in finite-valued min-plus notation. The universal variable has not disappeared
-by magic; it has been isolated into the residual weight $Q\resid P$. Tractability
+in finite-valued min-plus notation. The residual weight $Q\resid P$
+isolates the universal variable. Tractability
 comes from geometries where this residual is closed-form or conic-representable.
 \end{remark}
 
-\section{Exactness: Beck--Chevalley and Sion}
+\section{Exactness of the residual comparison}
 \label{sec:exactness}
 
 \begin{definition}[Residual \BC{} exactness]
@@ -437,10 +477,8 @@ is an isomorphism. They are exact for a class of instances if this holds
 naturally in $x$ and in the relevant payloads and weights.
 \end{definition}
 
-This is a local, value-level formulation of the Beck--Chevalley condition. In
-an equipment or proarrow formalism, $\chi_F$ is the mate of the corresponding
-change-of-base square. For optimization, the most useful verification is often
-analytic: convexity, concavity, semicontinuity, and compactness.
+We use the term \BC{} for this local comparison. The criterion below
+verifies the scalar equality directly.
 
 \begin{theorem}[Finite-valued min-plus BC/Sion criterion]
 \label{thm:sion}
@@ -455,10 +493,10 @@ are finite-valued, and define
 \]
 Here subtraction is ordinary finite arithmetic. We use the version of Sion's
 theorem in which the compact side is the maximizing variable $B$.
-Assume, in compiler-facing form, that for each $x$ the function
-$F(\cdot)+P(\cdot,b)$ is convex and lower semicontinuous for every $b$;
-$P(a,\cdot)$ is concave and upper semicontinuous for every $a$; and
-$Q(\cdot,x)$ is convex and lower semicontinuous.
+For each $b$ assume $F(\cdot)+P(\cdot,b)$ is convex and lower
+semicontinuous. For each $a$ assume $P(a,\cdot)$ is concave and upper
+semicontinuous. For each $x$ assume $Q(\cdot,x)$ is convex and lower
+semicontinuous.
 Then $\chi_{F,x}$ is invertible and
 \[
 \Ran_Q(\Lan_PF)(x)=\Lan_{Q\resid P}F(x).
@@ -469,9 +507,8 @@ Equivalently,
 =
 \inf_{a\in A}\sup_{b\in B}\Phi_x(a,b).
 \]
-This is an equality of extended scalar values. It does not assert attainment in
-$A$; solver-facing attainment requires the usual coercivity, level-compactness,
-or explicit compact-domain hypotheses on the decision side.
+This is an equality of extended scalar values. Attainment in $A$
+requires additional hypotheses, for instance compactness of $A$.
 \end{theorem}
 
 \begin{proof}
@@ -497,18 +534,17 @@ SOCP or SDP.
 \paragraph{Two exactness layers.}
 The compiler uses two exactness notions. \BC{}/Sion exactness certifies exchange
 of an existential and universal aggregation. Template exactness certifies
-equality between a robust atom and its emitted residual epigraph. Sections
+equality between a robust atom and its emitted residual epigraph. Appendices
 \ref{sec:transport-divergence}--\ref{sec:s-lemma} mostly use template
-exactness; \Cref{thm:sion} explains when an exact residual also preserves a
+exactness. \Cref{thm:sion} explains when an exact residual also preserves a
 surrounding minimax alternation.
 
-\section{Compiler Certificates and Residual Templates}
+\section{Compiler certificates and residual templates}
 \label{sec:certificates}
 
-The comparison in \Cref{thm:residual-comparison} becomes implementation-useful
-only when the compiler records what kind of rewrite it has performed. The
-following certificate language separates three cases often conflated in robust
-optimization derivations.
+From here on $x$ denotes the decision vector when writing a robust
+atom. A certificate states a relation on a declared domain. Whether a
+compiler has enforced the proposed rewrite is a separate matter.
 
 \begin{definition}[Residual certificate for a robust atom]
 \label{def:certificate}
@@ -527,11 +563,11 @@ a conic or finite-dimensional epigraph description
 \quad\Longleftrightarrow\quad
 \exists z_i:\ K_i(x,z_i,t)
 \]
-and a label:
+and a label with the following meaning.
 \begin{enumerate}[leftmargin=*, itemsep=0.25ex]
-\item \emph{exact}, if $\widehat R_i(x)=R_i(x)$ on the declared domain;
+\item \emph{exact}, if $\widehat R_i(x)=R_i(x)$ on the declared domain.
 \item \emph{upper envelope}, if $R_i(x)\le\widehat R_i(x)$ on the declared
-domain;
+domain.
 \item \emph{relaxation}, if $\widehat R_i$ is exact or upper for a declared
 relaxed uncertainty set or relaxed payload.
 \end{enumerate}
@@ -563,7 +599,7 @@ with $R_i(x)\le\widehat R_i(x)$ on $X$. Then the compiled program
 \text{subject to} & K_i(x,z_i,0),\qquad i=1,\dots,m
 \end{array}
 \]
-is conservative: every compiled-feasible $x$ is robust feasible. If every
+is conservative in the sense that every compiled-feasible $x$ is robust feasible. If every
 certificate is exact and the objective epigraph is also represented exactly,
 then the compiled program and the robust program have the same feasible
 projection onto $x$ and the same optimal value.
@@ -583,29 +619,25 @@ set. Exact objective epigraph representation then preserves the optimal value.
 \label{prop:certificate-propagation}
 Suppose residual rewrites are composed in the sense of
 \Cref{prop:residual-composition} and then inserted into a compiler context
-$\mathcal C[-]$ that is monotone in the scalar residual value:
+$\mathcal C[-]$ that satisfies the scalar monotonicity condition
 \[
 R\le\widehat R\quad\Longrightarrow\quad
 \mathcal C[R]\le\mathcal C[\widehat R].
 \]
 If both component certificates are exact, the composite certificate is exact.
-If at least one component is an upper envelope and all nonexact rewrites are
-certified in monotone positions, the composite certificate is an upper
-envelope. If a component is a relaxation, the composite certificate is a
-relaxation relative to the declared relaxed uncertainty set or payload.
+If all components are exact or upper envelopes for the original
+model, their composition gives an upper bound whenever the inexact
+components occur in monotone positions. When a component changes
+the model, these statements apply only to a consistently specified
+modified model under the corresponding hypotheses.
 \end{proposition}
 
 \begin{proof}
-Use the ordered label set
-\[
-\mathrm{exact}\le \mathrm{upper}\le \mathrm{relaxation},
-\]
-where relaxation is interpreted relative to its declared modified model.
-Composition takes the maximum label. Equality composed with equality remains
-equality. A certified one-sided scalar inequality $R\le\widehat R$ remains
-one-sided after insertion into the monotone context $\mathcal C[-]$. A
-relaxation label continues to refer to the declared relaxed uncertainty set or
-payload.
+Replace one component at a time. Equality survives substitution, and
+monotonicity carries each scalar inequality through the surrounding
+context. Transitivity gives the result. A change of domain or payload
+requires recording the new scope separately. A label alone supplies
+no comparison with the original model.
 \end{proof}
 
 If a rewrite changes a raw weight in a contravariant residual slot, a pointwise
@@ -613,10 +645,11 @@ inequality on that weight is not enough. The compiler must first certify the
 induced scalar residual inequality $R\le\widehat R$ and then propagate the
 label only through monotone contexts.
 
-The compiler therefore needs residual templates. \Cref{tab:residual-templates}
-records the ones used here and several adjacent cases. The third column is the
-exactness obligation; when it fails, the row should be emitted as an upper
-envelope or relaxation, not as an exact rewrite.
+\Cref{tab:residual-templates} collects the mathematical rules. A
+failed exactness check leaves a rewrite unavailable unless a separate
+bound or modified scope is justified. Equality of an infimum with a
+robust value requires an additional attainment or closed-epigraph
+argument before introducing existential variables at the boundary.
 
 \begin{center}
 \footnotesize
@@ -628,17 +661,17 @@ Robust atom & Residual template & Exactness obligation & Output \\
 \midrule
 $\sup_{b\in U}\langle s,b\rangle$ &
 $\sigma_U(s)$, the support function of $U$ &
-Closed convex support calculation; conic lift of $U$ gives conic dual &
+Conic lift with strong duality and dual attainment &
 Conic \\
 \addlinespace
 $\sup_{\|Cb\|_2\le\rho}\langle s,b\rangle$ &
 $\rho\|C^{-T}s\|_2$ &
-$C$ nonsingular; ellipsoid nonempty &
+$C$ nonsingular and ellipsoid nonempty &
 SOCP \\
 \addlinespace
 $\sup_{Db\le e}\langle s,b\rangle$ &
 $\inf_{\lambda\ge0}\{e^\top\lambda:D^\top\lambda=s\}$ &
-Linear-programming strong duality; finite support value &
+Nonempty polyhedron with finite support value &
 LP \\
 \addlinespace
 Budget set $0\le u\le1$, $\mathbf1^\top u\le\Gamma$ &
@@ -650,7 +683,7 @@ $\sup_{\mu:W_1(\mu,\widehat\mu)\le\rho}
 \mathbb E_{\mu}[h]$ &
 $\inf_{\lambda\ge0}\{\lambda\rho+
 \mathbb E_{\widehat\mu}[\sup_{\xi}(h-\lambda d)]\}$ &
-Kantorovich duality; compactness or standard lower semicontinuity/integrability &
+Kantorovich duality under the hypotheses of \Cref{prop:w1-dual} &
 Convex dual \\
 \addlinespace
 $\sup_{D_f(\mu\|\widehat\mu)\le\rho}
@@ -662,8 +695,9 @@ Convex dual \\
 \addlinespace
 Quadratic supremum over $\|Cb\|_2\le\rho$ &
 S-lemma LMI in \Cref{prop:s-lemma} &
-Single quadratic constraint with Slater &
-SDP, or SOCP for fixed $H$ and invertible $C$ \\
+Single quadratic constraint with Slater. The SOCP lift also requires
+fixed $H$ and invertible $C$ &
+SDP or SOCP \\
 \bottomrule
 \end{tabular}
 \refstepcounter{table}\label{tab:residual-templates}
@@ -671,19 +705,17 @@ SDP, or SOCP for fixed $H$ and invertible $C$ \\
 \begin{minipage}{0.97\linewidth}
 \small
 \textbf{Table~\thetable:} Residual templates as compiler rules. Exact rows may
-be used as equivalence-preserving rewrites; upper-envelope rows remain sound by
+be used as equivalence-preserving rewrites. Upper-envelope rows remain sound by
 \Cref{thm:compiler-soundness}.
 \end{minipage}
 \end{center}
 
-Emitted certificates should also record common failure modes. Multiple
-quadratic uncertainty constraints can create an S-procedure gap; nonclosed
-conic support representations can have duality gaps; Wasserstein models outside
-standard growth and semicontinuity hypotheses may have infinite value or fail to
-attain a worst-case measure; and Lipschitz envelopes are exact only when the
-dual slope and transport geometry are sharp for the payload. These details
-determine whether \Cref{thm:compiler-soundness} certifies equivalence or only
-conservativeness.
+Failures of the template hypotheses require separate analysis.
+Multiple quadratic uncertainty constraints can create an S-procedure
+gap. A conic lift can have a duality gap without a constraint
+qualification. A Wasserstein problem can have infinite value or fail
+to attain a worst-case measure. The label must reflect what was proved
+for the particular model.
 
 \begin{example}[Compiler output records]
 An exact ellipsoidal support atom may be emitted as
@@ -707,7 +739,947 @@ unless the compiler also verifies the transport sharpness conditions needed for
 exactness.
 \end{example}
 
-\section{Wasserstein and Divergence Residuals}
+\section{Certificate-aware enforcement in a shared master}
+\label{sec:prototype-methodology}
+
+The default policy in \textsc{ResidOpt} accepts
+exact rewrites and upper envelopes for the original model. Relaxations
+require explicit acceptance of both their label and their modified scope.
+
+The mathematical rules in \Cref{tab:residual-templates} describe a
+broader class than the implemented atoms. In particular, general
+transport and divergence duals are analytical examples. The compiler
+relies on the template author's proof and the validity of the supplied
+oracle. It does not prove arbitrary user expressions equivalent.
+
+\subsection{Compile-or-oracle decisions}
+\label{subsec:compile-or-oracle}
+
+For each robust atom $i$, record the proposed template, its guarantee
+and the model it certifies. Separately record the enforcement strategy
+$\sigma_i\in\{\mathrm{compile},\mathrm{oracle}\}$. An exact template can
+be deferred. In the implementation an oracle-only label can also signal
+that no finite rewrite is being asserted. The solve report records the
+checks performed at a particular candidate and tolerance. None of these
+three records substitutes for another.
+
+Let $\mathsf{ConeCost}_i$ be a representation score and
+$\mathsf{OracleCost}_i(\delta)$ the proxy for one oracle call.
+A simple decision rule is
+\[
+\text{compile atom }i
+\quad\Longleftrightarrow\quad
+\mathsf{ConeCost}_i
+\le
+\widehat K_i\,\mathsf{OracleCost}_i(\delta)
+\quad\text{and the rewrite is admissible}.
+\]
+In version 0.3.0 this comparison applies after certificate, scope and
+cone-size restrictions. The built-in score uses a configured call count
+$\widehat K_i$ (default ten) and a per-call proxy
+$d_i^{2.5}\log(1/\delta)$ with a nominal tolerance (default $10^{-3}$).
+Numerical verification uses the tolerance requested for the solve.
+Optional screening solves the nominal problem once, calls each oracle
+and defers inactive atoms. Screening supplies an active fraction to
+the selector and leaves $\widehat K_i$ unchanged.
+
+The cone score counts scalar equalities and inequalities, squared SOC
+dimensions and cubed semidefinite block sizes. The original quadratic
+SDP scores $(d_i+1)^3+1$. The unit-ball SDP adds $d_i$ equalities.
+The spectral lift uses $d_i$ cones of dimension three, $d_i$ linking
+equalities and two scalar inequalities, scoring $10d_i+2$. Automatic
+selection considers the spectral lift from dimension four for isolated
+atoms and from dimension two for compatible groups. Poorly scaled
+geometry triggers the unit-ball SDP. Other coefficient exclusions and
+small dimensions retain the original SDP. The compiler can stack
+selected spectral lifts of different dimensions in CVXPY. Each atom
+retains its own multiplier, bound, certificate and verification check.
+
+An optional calibrated selector estimates elapsed time for compilation
+and retained cuts. For $N$ solves it compares
+$T_{\rm first}+(N-1)T_{\rm later}$ for each plan. The first interval
+includes setup and the later term is a mean per update. By default
+it defers an eligible atom if the predicted compilation time exceeds
+$1.5$ times the predicted time for cuts. Separate fits cover the original
+SDP and the individual and batched spectral policies. The unit-ball SDP
+uses the score rule. A caller can supply paired local timings for a
+matching unscreened spectral model and a representative update pattern.
+These estimates compare whole workloads. Summing them across atoms would
+count the same setup and solves repeatedly.
+
+\subsection{Hybrid master--oracle contract}
+\label{subsec:hybrid-algorithm}
+
+Partition the robust atoms into
+\[
+I_{\mathrm{conic}},\qquad I_{\mathrm{env}},\qquad I_{\mathrm{oracle}},
+\]
+where $I_{\mathrm{conic}}$ contains exact conic residuals selected by the cost
+model, $I_{\mathrm{env}}$ contains conservative upper envelopes, and
+$I_{\mathrm{oracle}}$ contains atoms left to pessimizing oracles. The
+compiler returns this partition and the associated certificate metadata.
+For original-model exact and conservative rewrites, the public solver
+implements the following loop.
+\begin{enumerate}[leftmargin=*, itemsep=0.35ex]
+\item Solve the current master problem to obtain $x^k$.
+\item For each original atom $i$, obtain numerical bounds on
+$R_i(x^k)=\sup_{b\in U_i}\phi_i(x^k,b)$.
+\item If all upper bounds and master constraint violations are within
+tolerance, record verification and return the objective at $x^k$.
+\item For violations witnessed by scenarios of deferred atoms, add cuts
+and re-solve the master. If verification fails or the iteration budget
+is exhausted, report failure.
+\end{enumerate}
+
+\begin{proposition}[Hybrid certificate soundness]
+\label{prop:hybrid-soundness}
+Assume the master enforces exact or upper-envelope certificates
+for every compiled atom on the original domain. For each deferred
+atom $i$ suppose the oracle supplies a valid separating cut or an
+upper bound on $R_i(x^k)$. If $x^k$ satisfies the master exactly
+and the returned bounds for all deferred atoms are at most
+$\varepsilon_i\ge0$, then every compiled row is robust feasible and
+each deferred row satisfies $R_i(x^k)\le\varepsilon_i$. In particular,
+zero tolerances give robust feasibility.
+\end{proposition}
+
+\begin{proof}
+For each compiled atom, \Cref{thm:compiler-soundness} gives
+$R_i(x^k)\le\widehat R_i(x^k)\le0$. For each deferred atom the
+oracle bound supplies the claimed inequality directly.
+\end{proof}
+
+The implementation also checks the compiled rows numerically. A
+tolerance on auxiliary constraints alone need not translate to the
+same tolerance on the original residual.
+
+The loop above describes initial enforcement and cut addition.
+The next section allows replacing selected cuts with permanent
+counterparts. \Cref{sec:earlier} reports the earlier experiments on
+initial plan selection, screening and reuse.
+
+\section{Revising the formulation across solves}
+\label{sec:online}
+
+\subsection{One robust row, two ways to enforce it}
+
+At update $t$ minimize $c_t^\top x$ over a deterministic polyhedron $X_t$
+and a fixed set of robust rows. For row $i$, let $J_i$ index the uncertain
+coefficients, $d_i=|J_i|$ and $0\le\Gamma_i\le d_i$. With nominal vector
+$a_i$, signed deviations $\delta_{ij}$ and limit $b_i$, define
+\begin{align}
+ U_i &= \{u\in[0,1]^{d_i}:\ \mathbf 1^\top u\le\Gamma_i\},\nonumber\\
+ R_i(x) &= a_i^\top x-b_i+
+       \max_{u\in U_i}\sum_{j\in J_i}\delta_{ij}x_j u_j .
+ \label{eq:budget-row}
+\end{align}
+The maximum is the residual of the affine payload against the indicator
+of $U_i$. It is a support calculation at fixed $x$. There is no exchange
+of $x$ and $u$.
+
+\paragraph{Compile.}
+By LP duality the condition $R_i(x)\le0$ is equivalent to the existence of
+nonnegative $\beta_i$ and $p_{ij}$ satisfying
+\begin{equation}
+ a_i^\top x+\Gamma_i\beta_i+\sum_{j\in J_i}p_{ij}\le b_i,\qquad
+ \beta_i+p_{ij}\ge\delta_{ij}x_j\quad(j\in J_i).
+ \label{eq:budget-lift}
+\end{equation}
+The primal support LP is feasible and compact. Its dual attains the
+same value, which justifies the existential formulation at the boundary
+as well as in the interior. This is the one-sided budget template of
+\Cref{tab:residual-templates}. With positive budget the implementation
+allocates $d_i+1$ auxiliary variables for this lift. It stores only the
+indexed deviations and assembles compatible rows in batches with
+separate multipliers and checks. Zero budget needs only the nominal row.
+
+\paragraph{Separate.}
+At a candidate $\bar x$, allocate the budget in decreasing order of
+positive $\delta_{ij}\bar x_j$, using any fractional remainder on the
+next positive term. Moving weight from a smaller to a larger exposure
+cannot decrease the objective, so this gives a maximizer $\bar u$.
+If the row fails, add
+\[
+  a_i^\top x+\sum_{j\in J_i}\delta_{ij}\bar u_j x_j\le b_i.
+\]
+This cut is necessary at every update. The adversary can change when
+the decision changes, so even a pool of tight cuts may be incomplete.
+All the LP experiments in \Cref{sec:lp-evidence} include the nominal
+rows in the base model.
+
+\paragraph{Promote.}
+A promotion retires the scenario cuts of one row and installs
+\eqref{eq:budget-lift} permanently. Other rows can continue on cuts.
+The simple policy starts on cuts and promotes each eligible row on its
+second violation, possibly within the first solve. It groups simultaneous
+promotions into a single edit and permits any number of edits. An
+installed cut counts even if later pruned. Duplicate cuts suppressed by
+the solver and the nominal screening pass do not increment the count.
+The cost rule can defer an eligible row, but it cannot authorize an
+inexact rewrite or skip the final checks.
+
+The optional LP selector can instead start with a mixture. It compiles
+small models outright. Otherwise it screens the nominal optimum and
+packs active rows by increasing width, keeping each width group intact.
+On repeated solves it can enable one promotion batch for the remaining
+rows. The unlimited policy in the experiments is an explicit choice.
+
+\subsection{An invariant for a changing master}
+
+Write $F_t=X_t\cap\bigcap_i\{x:R_i(x)\le0\}$. Let $M_{t,k}$ be the
+master at round $k$ of update $t$, including all auxiliary variables.
+The master must keep all robust feasible points. Verification must
+prevent the algorithm from returning any extra ones.
+
+\begin{proposition}[Preservation under revision]
+\label{prop:revision}
+Suppose every installed counterpart projects exactly to its original
+row, with private auxiliary variables. Each retained cut is necessary
+for its original row. The robust rows and their decision-independent
+uncertainty sets stay fixed, and each master uses the current $X_t$ and
+objective $c_t^\top x$. Then after any sequence of cut additions,
+deletions, promotions and parameter updates,
+\[
+ F_t\ \subseteq\ \operatorname{proj}_x M_{t,k}.
+\]
+In exact arithmetic, if a master optimum passes all original rows, its
+projection is a robust optimum at update $t$.
+\end{proposition}
+
+\begin{proof}
+Fix $x\in F_t$. For each compiled row choose a witness for its exact
+lift. The witnesses coexist because their auxiliary variables are
+private. Every cut holds at $x$, so adding or removing any subset of
+valid cuts preserves this extension. At promotion the new row admits
+its own witness. After a parameter update the same reasoning applies
+to every member of the new $F_t$, since the robust data are unchanged.
+The projected master therefore has minimum value at most the robust
+minimum whenever both exist. A passing master optimum belongs to $F_t$
+and gives the opposite inequality.
+\end{proof}
+
+Three boundaries of \Cref{prop:revision} matter. First, an upper
+envelope can remove robust
+feasible points. A final audit of one decision cannot recover the lost
+optimality argument. Second, reusing a scenario and reusing its inequality
+are different operations. Raising the introductory limit to 14 makes
+$(7,0)$ robust feasible, yet the retained inequality $2x+y\le12$ would
+exclude it. Changing robust data requires fresh constraints and
+verification data. Third, the proposition is conditional on successful
+termination. Arbitrary pruning can repeat past work indefinitely.
+Numerical feasibility at tolerance gives no independent bound on the
+objective gap.
+
+\subsection{What does a change cost?}
+
+For a policy $\pi$ on $T$ updates, the relevant measurement is the
+elapsed time of the sequence, including construction, policy decisions,
+master edits, solver calls, separation and verification. Let $K_t$ be
+the number of master solves at update $t$. A useful accounting identity
+for a serial implementation with disjoint timing intervals is
+\[
+ C_T(\pi)=C_{\rm setup}+\sum_{t=1}^T
+ \left(C_{{\rm update},t}+
+ \sum_{k=1}^{K_t}
+ (C_{\rm solve}+C_{\rm check}+C_{\rm decide}+C_{\rm edit})_{t,k}\right).
+\]
+Here setup includes any initial screening. Verification of a successful
+candidate belongs to its final check. The experiments time complete
+workloads directly. Saving a round can increase total time if every
+subsequent master becomes more expensive.
+
+The persistent HiGHS backend can update costs and deterministic bounds
+in place. For a promotion it can rebuild the native LP, or append
+zero-cost columns and the new constraints, retire the affected cuts and
+remap surviving row indices. The latter path retains a valid simplex
+basis where possible and asks HiGHS to repair an invalidated basis when
+the status arrays remain compatible. Validity before reoptimization
+says nothing about reuse of a numerical factorization. The public model
+retains a complete description for a fresh solve.
+
+\paragraph{Cuts and rounds.}
+Take two independent copies of the introductory example and maximize
+the sum of the two first product quantities. A single additional master
+solve processes both violated cuts. Compiling either row alone avoids
+zero solves. Compiling both avoids one. Even a perfect prediction of
+each cut count need not give the value of a batch by addition.
+
+For deferred rows $D$ and $H$ future updates, one experimental estimator
+uses the tail sum
+\begin{equation}
+ \widehat M(D)=H\sum_{k\ge1}
+ \left[1-\prod_{i\in D}(1-\widehat p_{ik})\right].
+ \label{eq:round-estimate}
+\end{equation}
+Here $\widehat p_{ik}$ estimates the chance of at least $k$ cuts for
+row $i$ in one update. It combines a smoothed recurrence frequency
+$(r_i+1)/(n_i+6)$, for $r_i$ repeats in $n_i$ opportunities since first
+activity, with the observed fraction of active solves reaching depth
+$k$. A row with no observed or pending cut contributes zero. If row
+depths were independent and their rounds aligned from the start, the
+bracket would give the probability that the maximum depth reaches $k$.
+Rows can instead activate late, move together or change the trajectory
+when another row is compiled.
+
+The policy values a batch $B$ by pricing
+$\widehat M(D)-\widehat M(D\setminus B)$ at the measured mean cost of
+a separation round. It considers prefixes ranked by expected cuts per
+new auxiliary variable, charging for setup, future expansion costs and
+one shared master update. The current round needs a follow-up master
+under either action. This heuristic can predict zero savings but cannot
+predict a negative saving in rounds. The next result shows how large
+such a loss can be.
+
+\section{How a stronger master can delay separation}
+\label{sec:gap}
+
+\Cref{prop:revision} ensures that strengthening a master by exact
+promotion preserves every robust optimum. Does it also reduce $K_t$?
+We count one LP optimization per round, including
+the final one that passes verification. Work in exact arithmetic and
+compare masters in the original decision coordinates. At each optimum,
+add one maximally violated scenario for \emph{each} violated deferred
+row, all in the same round, as in the budget separation procedure of
+\citet{BertsimasDunningLubin2016}. Retain every cut until its row is
+promoted. A promotion installs the exact row in place of its cuts,
+including the pending one. Make no other changes during an update.
+For budgeted rows we use the greedy extreme point from \Cref{sec:online},
+breaking exposure ties by index. The resulting cut families are finite.
+
+\subsection{A sharp bound for one remaining row}
+
+\begin{theorem}[Separation after exact promotion]
+\label{thm:gap}
+Consider two starting masters for the same feasible, bounded budgeted LP.
+Both contain the robust feasible set, and the stronger is contained
+in the weaker. Assume the weaker master has a unique initial optimum.
+Suppose the stronger master has just one deferred row and its oracle
+returns one of $m\ge2$ fixed cuts on every violation. With no further
+promotions, the master counts for the update satisfy
+\[
+  \frac{K_{\rm strong}}{K_{\rm weak}}\le\frac{m+1}{2}.
+\]
+For every integer $m\ge2$ there is a strictly feasible continuous LP with two
+budget-one rows where promoting one row gives $K_{\rm strong}=m+1$
+and $K_{\rm weak}=2$. Both masters arise from the same first two
+candidates on a previous objective. Every projected master optimum
+is unique and every violated row has a unique worst scenario.
+\end{theorem}
+
+\begin{proof}
+A violated cut cannot already be installed, so the stronger master
+needs at most $m$ cuts and one final solve. If the weaker master
+finishes in one solve, its unique optimum is robust feasible. It
+survives strengthening and remains the unique optimum, so both counts
+are one. Otherwise $K_{\rm weak}\ge2$, proving the bound.
+
+\emph{Construction.}
+Take nonnegative variables $p,q,z,a_1,\ldots,a_m,b_1,\ldots,b_m,s,t$.
+The deterministic constraints are
+\[
+ w:=p+q+z+\sum_{i=1}^m(a_i+b_i)+s\le1,\qquad
+ t=z+\sum_{i=1}^m b_i .
+\]
+Write $h=1-w$ for the unused capacity. Impose two robust rows
+\begin{equation}
+ \begin{aligned}
+ A&\colon\quad \max\{p,q,z,a_1,\ldots,a_m\}\le h,\\
+ B&\colon\quad \max\{2b_1,\ldots,2b_{m-1},t\}\le h .
+ \end{aligned}
+ \label{eq:gap-rows}
+\end{equation}
+These are instances of \eqref{eq:budget-row} with nominal use $w$,
+capacity one and $\Gamma=1$. Each cut bounds one listed exposure
+by $h$. In particular $b_m$ enters B only through $t$. Setting each
+coordinate of $w$ to $1/(4m+8)$ and $t$ by the equality gives strict
+slack in every inequality.
+
+Set $D=(m+1)(m+2)/2$, $C=D+1$ and $r_i=m+1-i$. We maximize $f_0$
+and then change only the objective to $f_B$. For later use we give
+a second possible continuation $f_A$.
+\begin{equation}
+ \begin{aligned}
+ f_0 &= (C+2)p+(C+1)q+Cs,\\
+ f_B &= (C+m+1)z+\sum_{i=1}^m(C+r_i)b_i+Cs,\\
+ f_A &= \sum_{i=1}^m(C+r_i)a_i+Cs .
+ \end{aligned}
+ \label{eq:gap-prices}
+\end{equation}
+
+\emph{Which candidate wins?}
+Let $e_j$ allocate one unit to coordinate $j$ of $w$ and set $t$ by
+the equality. Call $j$ blocked if $e_j$ violates an installed cut or
+an exact row. Each blocked coordinate satisfies $x_j\le h$ throughout
+that master. In particular $t\le h$ blocks $z$ and all $b_i$ at once.
+
+For any objective in \eqref{eq:gap-prices}, let $P$ be the largest
+coefficient among unblocked coordinates. Since $s$ is always available,
+$P\ge C$. Only blocked coordinates can earn more than $P$, and the sum
+of positive coefficient excesses over $C$ is at most $D$. Hence
+\[
+ f(x)\le Pw+Dh=Pw+D(1-w).
+\]
+For $w<1$ this is strictly less than $P$. At $w=1$ all blocked
+coordinates vanish and the largest available positive coefficient
+is unique. Its unit vertex attains $P$. With both rows exact only
+$s$ is unblocked, so the unique robust optimum is $e_s$ with value
+$C$ for all three objectives.
+
+\emph{Shared history.}
+Starting from the deterministic constraints, $f_0$ selects $e_p$.
+Only A fails. Add $p\le h$ to get $e_q$, where again only A fails.
+Either add $q\le h$ (\emph{Keep}) or promote A (\emph{Promote}).
+Both choices next give $e_s$ and finish in three solves. Promotion
+implies both cuts and excludes $e_z$, still feasible under Keep.
+
+\emph{Update to $f_B$.}
+Keep selects $e_z$. Both rows fail, so the oracle adds $z\le h$ and
+$t\le h$ together. The latter blocks every $b_i$. The next optimum
+is $e_s$, giving two solves.
+
+Promote starts at $e_{b_1}$ because $z$ is already blocked. At each
+$e_{b_i}$ with $i<m$, both $2b_i=2$ and $t=1$ exceed $h=0$.
+The unique largest exposure is $2b_i$, so B adds only $2b_i\le h$.
+This blocks just $b_i$, leaving $b_{i+1}$ as the highest priced
+available coordinate. At $e_{b_m}$ only $t$ is positive in B.
+Grouping the first $m-1$ individual cuts from B gives the two paths
+\[
+\begin{aligned}
+ \text{Keep}\quad & e_z \xrightarrow{t\le h} e_s ,\\
+ \text{Promote}\quad &
+ e_{b_1}\xrightarrow{\ 2b_i\le h,\ i=1,\ldots,m-1\ } e_{b_m}
+ \xrightarrow{t\le h} e_s .
+\end{aligned}
+\]
+The second path uses every one of B's $m$ cuts. Its $m+1$ master
+solves attain the bound.
+\end{proof}
+
+The inclusion concerns the \emph{initial} masters. After one round
+Keep has learned $t\le h$ and Promote has yet to learn it. For this
+update alone we can delete the $a_i$ variables. Promotion then adds
+just $z\le h$ in projection. The full LP already implies it through
+$z\le t\le h$. This single redundant inequality improves the initial
+upper bound from $C+m+1$ to $C+m$ and moves the decisive cut from
+first to last. An oracle that adds all violated coordinate cuts would
+discover $t\le h$ immediately on either path.
+
+\subsection{Choosing before the objective is known}
+
+\begin{corollary}[One decision with frozen continuations]
+\label{cor:frozen}
+In the full construction of \Cref{thm:gap}, the compiler at $e_q$
+knows both possible updates in \eqref{eq:gap-prices}. It must choose
+Keep or Promote before learning which will occur. It continues to
+separate but may make no later promotions. Count master solves for
+$f_0$ and the realized update together. Against the better of these
+two actions in hindsight, the smallest worst-case expected ratio is
+\[
+  1+\frac{m(m-1)}{9m-4}.
+\]
+Thus no randomized policy in this class has a uniform constant ratio,
+even when the update is fixed before the random draw.
+\end{corollary}
+
+\begin{proof}
+Under $f_A$, Keep visits $e_{a_1},\ldots,e_{a_m}$ and finally $e_s$.
+Each violation is confined to A and blocks one coordinate. Promote
+has already blocked every $a_i$ and returns $e_s$ immediately.
+Including the three initial solves gives the following totals.
+\[
+\begin{array}{c|cc|c}
+ \text{Update} & \text{Keep} & \text{Promote} & \text{Best total}\\ \hline
+ f_A & m+4 & 4 & 4\\
+ f_B & 5 & m+4 & 5
+\end{array}
+\]
+View the choice as a finite game against an oblivious adversary
+\citep{BorodinElYaniv1999}. The history is identical, so the probability
+$\pi$ of promoting A is the same on both inputs. Dividing the expected
+cost for each update by its best total gives the ratios
+\[
+  1+(1-\pi)m/4 \quad\text{and}\quad 1+\pi(m-1)/5 .
+\]
+One decreases and the other increases. Their maximum is minimized
+where they coincide, at $\pi=5m/(9m-4)$, giving the stated value.
+\end{proof}
+
+\begin{example}[A second irreversible promotion]
+\label{ex:second-promotion}
+Promote A at $e_q$ and allow B to promote on its second violation.
+On $f_A$ nothing changes. On $f_B$ the master visits just
+$e_{b_1},e_{b_2},e_s$. The first violation adds a cut and the second
+installs all of B. Total counts are four and six, so the worst ratio
+to the same frozen benchmark is $6/5$ for every $m\ge2$.
+Both promotions remain permanent. It is the restriction on later
+decisions that matters in \Cref{cor:frozen}. This example gives no
+general competitive guarantee for continued promotion.
+\end{example}
+
+\paragraph{Computational check.}
+We ran all three policies on both updates at $m=2,5,20,100$ using
+persistent HiGHS and incremental promotion. We also ran a zero-capacity
+variant with $h=0$ and $C=1$, where blocked coordinates vanish directly.
+All 48 sequences matched the counts and the analytical optimum, with
+both original rows checked at tolerance $10^{-7}$. At $m=100$ the
+$f_B$ update took 2, 101 and 3 master solves for Keep, Promote and
+continued promotion, respectively. These counts isolate a change in
+the order of discovery. The following experiments measure elapsed time.
+
+\section{When does revision pay?}
+\label{sec:lp-evidence}
+
+Three comparisons answer different questions. To measure the effect of
+\emph{continuing} to promote, match every decision through solve one
+and then disable promotion in one arm. To evaluate a \emph{starting}
+plan, count the first solve and compare with compiling everything at
+the outset. To assess the value of \emph{information}, give the same
+observed history two different futures. A policy can win the first
+comparison and lose the second.
+
+\subsection{Protocol and numerical checks}
+
+The timing studies in this section use synthetic continuous models, one-sided budget
+$\Gamma=2.5$ and sequences of 18 solves including the initial solve.
+Each policy uses a fresh model per repetition and retains state within
+the sequence. HiGHS 1.15.1 runs on one thread with primal and dual
+feasibility tolerances $10^{-8}$ on one macOS arm64 machine (Python
+3.13.1, CVXPY 1.9.2, SciPy 1.18.0, NumPy 2.5.0). Every policy pays
+for construction, screening if used, parameter updates, all master
+solves, edits and the compiler's verification. Input generation and file
+output are excluded. An independent audit recomputes nominal use plus the
+two largest positive exposures and half the third, padding with zeros.
+It also checks bounds, applicable balances and objectives at $10^{-6}$.
+
+For sequence $s$ and policy $A$, let $T_s(A)$ be median elapsed time
+over fresh repetitions. We report the paired geometric mean
+\[
+  G(A,B)=\exp\left(\frac{1}{N}\sum_{s=1}^N
+                    \log\frac{T_s(A)}{T_s(B)}\right).
+\]
+Ratios below one favor $A$. Each sequence receives equal weight regardless
+of duration. Wins require a strictly lower median. Unless otherwise
+specified there are four repetitions after warmup, with two orders and
+their reverses. For comparisons with matched update paths, we resample
+starting problems within each family 10,000 times, retaining
+all paths and matched widths of a start together. Brackets give descriptive 2.5th and 97.5th
+percentiles. These intervals describe variation on the tested generators
+without correction for multiple comparisons.
+
+\subsection{Changing the cost of the same decision}
+\label{subsec:edit-cost}
+
+We compare \emph{Continue}, the simple second-violation rule, with
+\emph{Freeze}, which follows that rule through solve one and then
+disables promotion. Both keep adding necessary cuts. The driver checks
+that the first solve promotes the same rows in the same rounds within
+each pair. We cross this comparison with rebuilding or editing the
+native LP. Unlike the later comparisons, this study includes the
+independent per-solve audit in the timer.
+
+There are 18 seeds per production design with margin changes up to
+35\%. Two designs have 48 products and 96 resources of width 12, with
+either few or many tight limits. The third has 52 products and 120
+crowded limits alternating widths 6 and 44. Dimensions and widths
+therefore change together. \Cref{tab:revision-cost} reports four new
+timings per policy on each of the 54 inputs from an initial single run.
+
+\begin{table}[htbp]
+\centering
+\caption{Time change for Continue relative to Freeze, with strict wins
+in parentheses. Negative changes favor continued revision.}
+\label{tab:revision-cost}
+\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Production design & Rebuild & Insert in place\\
+\midrule
+Few tight limits          & $-12.9\%$ (13/18) & $-14.1\%$ (12/18)\\
+Crowded, mixed widths     & $+72.7\%$ (0/18)  & $+0.6\%$ (8/18)\\
+Crowded, uniform width    & $+57.8\%$ (0/18)  & $-9.4\%$ (17/18)\\
+\midrule
+All, four repetitions     & $+33.4\%$ (13/54) & $-7.8\%$ (37/54)\\
+All, initial single run   & $+33.8\%$ (11/54) & $-7.9\%$ (35/54)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The clearest reversal occurs on crowded uniform rows. On mixed widths,
+insertion nearly closes the gap. Continue averaged 40.2 master solves
+against 66.6 for Freeze there, yet elapsed time averaged 424.8 versus
+421.9 milliseconds. Under few tight limits only six seeds produced later
+promotions. Most pairs in that group measure timing variation.
+
+\paragraph{Model and basis reuse.}
+The initial run included a separate basis reset control. Holding
+Continue fixed, insertion reduced native builds from 733 to 54.
+Of 679 insertions, 118 retained a valid basis directly and 561 needed
+repair. Inserting and clearing the basis took 29.1\% less time than
+rebuilding. Keeping or repairing the basis took a further 9.5\% less
+than clearing it. Resetting can also change presolve and subsequent
+solver trajectories. These measurements concern whole executions.
+
+\paragraph{How much did forecasting help?}
+An earlier cost rule priced predicted repeat cuts per row and charged
+once for a shared edit. Relative to Continue it saved 29.5\% with
+rebuilding and 0.8\% with insertion in the four repetitions. It can act
+differently from the first solve onward. The comparison suggests that
+much of its advantage arose from avoiding expensive rebuilds. It cannot
+isolate the accuracy of the forecasts.
+
+\subsection{Continuing versus choosing a good starting plan}
+\label{subsec:fixed-adaptive}
+
+On 64 fresh starting LPs we generated two paths each, using the same
+random draws for 17 updates scaled to $\pm2\%$ or $\pm30\%$ relative
+to the start. Only product margins, ingredient prices, commodity demand
+balances or wages changed. \Cref{tab:lp-families} reports both the sizes
+and the paired results. All policies use persistent HiGHS and batched
+verification. Promotions use incremental insertion.
+
+Production maximizes margin under uncertain resource use. Blending
+minimizes the cost of a unit mixture subject to minimum potency
+requirements. Routing splits 20 commodities among eight hubs with
+uncertain capacity consumption. Staffing covers a repeating day
+with fractional shifts whose effective coverage can fall. Each
+family contributes 16 starts. Family, size and row width vary together.
+
+Four fixed policies hold the enforcement method of each row constant.
+\emph{Full} compiles all rows. \emph{Cuts} retains violated scenarios.
+\emph{Screen} compiles rows with robust residual at least $-10^{-4}$
+at the nominal optimum. \emph{Width} compiles rows with at most 12
+uncertain entries. Both leave other rows on cuts. The four revisable
+plans are Continue, Freeze, a single promotion batch and the forecast
+in \eqref{eq:round-estimate}. The hindsight comparator takes the
+lowest of the four fixed median times separately on each sequence.
+It has advance information and pays no selection cost.
+
+\begin{table}[htbp]
+\centering
+\caption{Time for Continue divided by each comparator. Size gives
+decisions by robust rows. Wins and intervals refer to the hindsight
+choice among fixed policies.}
+\label{tab:lp-families}
+\small
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lcrrrrrc@{}}
+\toprule
+Family & Size & Widths & Freeze & Full & Hindsight & Wins & 95\% interval\\
+\midrule
+Production & $32\times48$ & 6, 24 & 0.977 & 0.803 & 0.965 & 20/32 & [0.931, 1.001]\\
+Blending & $40\times36$ & 8, 40 & 0.911 & 0.871 & 0.904 & 29/32 & [0.881, 0.931]\\
+Routing & $160\times8$ & 20 & 0.996 & 1.225 & 1.228 & 0/32 & [1.196, 1.260]\\
+Staffing & $72\times24$ & 18 & 0.992 & 1.000 & 1.027 & 9/32 & [1.013, 1.042]\\
+\midrule
+All & & & 0.968 & 0.962 & 1.024 & 58/128 & [1.010, 1.039]\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Continue took less time than each single fixed rule in the pooled
+comparison. Against Full the ratio was 0.962 [0.949, 0.976]. Against
+Freeze it was 0.968 [0.958, 0.979]. Allowing the fixed comparison
+to choose separately in hindsight reversed the pooled ranking.
+The forecast policy took 1.002 [0.997, 1.006] times as long as Continue.
+Its timings give little evidence for preferring it to the simple rule.
+
+\paragraph{Where the time went.}
+With large ingredient price changes, Continue saved 17.0\% against
+Freeze, winning 15 of 16 pairs. With small changes the ratio was
+1.000 [0.977, 1.017]. Across both blending paths it reduced mean
+master solves from 42.6 to 27.2 and increased mean final columns from
+653 to 789. In routing, compiling all eight rows immediately required
+18 masters against 22.5 for Continue and won all 32 comparisons.
+The median times for routing with large updates were 20.5 and 27.1
+milliseconds per sequence, respectively. Relative effects here can
+represent small absolute differences.
+
+\paragraph{Agreement.}
+All $128\times8\times4\times18=73{,}728$ timed solves passed the checks.
+A separate vectorized CVXPY counterpart supplied 2,304 reference solves
+with HiGHS. The reference and independent audit ran outside the timer in
+this comparison and the two selection studies in \Cref{subsec:info}.
+The largest measured
+violation was $9.30\times10^{-7}$ and the largest spread of objectives
+across policies, repetitions and reference was $1.60\times10^{-8}$.
+The reference shares the numerical solver. Full is the compiler's timed
+plan, so these ratios do not measure an advantage over hand-tuned LP code.
+
+\subsection{Which observations predict useful revisions?}
+
+\paragraph{Repeated bottlenecks.}
+In a controlled example three resources serve disjoint groups of six
+products with unit capacities, unit nominal use and unit deviations.
+Each update rewards one product and penalizes the others. The rewarded
+resource cycles through the same three groups six times. The optimum
+produces half a unit. If the same product is rewarded on every return
+to its group, Freeze and Continue each use 21 master solves and add
+three cuts. With a fresh product on every visit, Freeze needs 36 solves
+and 18 cuts. Continue needs 24 solves and three cuts because each second
+visit triggers promotion. Full needs 18 solves in either case. The
+usefulness of retained scenarios changes even with an identical
+bottleneck schedule.
+
+\paragraph{Controlled intervention.}
+A separate replay on blending, routing and staffing tested whether a
+proposed batch saved future master solves. Both paths used Continue
+through the first solve. We used the first
+nonempty proposal after solve one, before testing the shared edit charge.
+Of 192 sequences, 132 offered such a proposal. We forced that batch
+on one path, retained cuts on the other and disabled other later
+promotions on both. Counting only updates after the intervention solve,
+73 batches saved master solves, 53 tied and six increased the count.
+The six losses have a sign that \eqref{eq:round-estimate} cannot predict.
+\Cref{thm:gap} gives one mechanism for such a loss. The replay measures
+the net effect of each batch under a frozen continuation and does not
+identify which interactions caused the losses.
+
+\subsection{How much can the compiler know at decision time?}
+\label{subsec:info}
+
+\paragraph{Before solve one.}
+On 160 fresh sequences we resized the four families and added allocation
+and procurement, each at two widths. Each of the eight designs had ten
+starts with two matched paths per start. A benchmark rule chose Full if
+$\sum_i(1+d_i)\le\max(192,2n)$ for $n$ decisions, and Continue otherwise.
+We fixed the relative cutoff after the preceding study, before timing
+the new sample. Including selection time, the rule took 0.947 times as
+long as Continue and 1.010 [0.998, 1.022] times as long as Full.
+The faster of the two branches changed across paths for 25 of the 80
+identical starting LPs. In the resized blends with large price updates,
+Continue saved 27.7\% against Freeze yet took 10.8\% longer than Full.
+It can pay to repair a choice that was expensive to make.
+
+\paragraph{After two updates.}
+On another 72 starting LPs across the six families we crossed small
+and large changes on solves 2--3 with small and large changes on solves
+4--18. This gives 288 paths. Each pair of futures shares the same
+first three problems and promotion history under Continue. At that point the
+compiler can finish compiling every remaining row or keep promoting
+individual rows.
+The experimental rule finishes if any observed cost or deterministic
+demand changed by more than 10\% from its initial value. Both branches
+pay for the first three solves. Later changes are hidden, and the design
+gives both ranges equal weight after either early range.
+\Cref{tab:future} compares the two branches within each combination.
+
+\begin{table}[htbp]
+\centering
+\caption{Time for finishing after solve three divided by time for
+continuing individual promotions. Each cell covers 72 paired paths.
+For each early range the faster branch on average depends on the later range.}
+\label{tab:future}
+\small
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Observed updates & Small later changes & Large later changes\\
+\midrule
+Small & 1.146 [1.130, 1.163] & 0.931 [0.917, 0.945]\\
+Large & 1.100 [1.087, 1.115] & 0.968 [0.955, 0.980]\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The rule took 6.2\% longer than the initial size rule and 4.8\% longer
+than Full. On routing, even choosing the faster continuation per path
+in hindsight cost 28.5\% more than Full, partly due to the first three solves.
+
+\paragraph{A finite-sample price of sharing a decision.}
+\Cref{cor:frozen} compares worst-case master counts for two frozen
+actions. Here one action permits continued promotion, and we measure
+the average cost of sharing a choice in elapsed time.
+Let $\ell_j$ be the log ratio of finishing to continuing for future
+$j\in\{1,2\}$ of one observed history, using the measured sequence
+medians. The excess mean log time of the best common branch over a
+separate choice for each future is
+\begin{align*}
+ \Delta
+ &=\min\{0,(\ell_1+\ell_2)/2\}
+     -\tfrac12\bigl(\min\{0,\ell_1\}+\min\{0,\ell_2\}\bigr)\\
+ &=\tfrac14\bigl(|\ell_1|+|\ell_2|-|\ell_1+\ell_2|\bigr).
+\end{align*}
+The identity follows by taking continued promotion as the reference
+on each path and using $\min(0,z)=(z-|z|)/2$. The penalty vanishes
+when both futures favor the same branch. With opposite signs it equals
+half the smaller absolute log ratio. A large number of reversals need
+not imply a large penalty.
+
+The faster continuation switched in 95 of 144 histories
+(\Cref{fig:paired-futures}). Requiring a
+margin greater than 5\% in both directions left 61 reversals, a
+post hoc sensitivity check. Exponentiating the mean of $\Delta$ over
+histories gives 1.0265. The best common choice per starting
+LP across all four paths cost only 0.12\% more than the best choice per
+observed history. The latter already has hindsight within its pair.
+These are empirical comparisons among two measured branches. Selecting
+on noisy medians can exaggerate the value of knowing the future. The
+balanced design deliberately removes predictive information about the
+later range from the early range. It leaves open how persistent a
+workload must be for early measurements to help.
+
+\begin{figure}[htbp]
+\centering
+% From revisit.csv. Group total_seconds by (family, seed, regime, arm),
+% take medians first. Pair the two regimes within each (family, seed).
+% Coordinates are 100*(finish/unlimited - 1), small then large.
+\begin{tikzpicture}[x=0.198cm,y=0.123cm,font=\footnotesize]
+  \fill[blue!5] (0,-28) rectangle (40,0);
+  \fill[blue!5] (-6,0) rectangle (0,18);
+  \foreach \x in {0,10,20,30,40}{
+    \draw[black!14] (\x,-28) -- (\x,18);
+    \node[below] at (\x,-28) {\x};
+  }
+  \foreach \y in {-20,-10,0,10}{
+    \draw[black!14] (-6,\y) -- (40,\y);
+    \node[left] at (-6,\y) {$\y$};
+  }
+  \draw[black!55] (-6,0) -- (40,0) (0,-28) -- (0,18);
+  \draw[black!40] (-6,-28) rectangle (40,18);
+  \foreach \x/\y in {
+    5.325/5.221,-3.495/-3.535,8.586/2.832,13.561/1.373,1.321/0.795,
+    8.319/5.225,-2.414/-6.273,-3.690/-21.201,26.194/0.352,24.754/2.127,
+    25.844/8.190,20.609/12.491,34.632/11.735,15.475/9.130,31.130/0.458,
+    16.284/1.739,31.962/6.629,26.912/15.210,26.639/5.363,9.817/0.315,
+    5.600/1.820,8.428/3.335,12.905/6.753,4.298/6.393,5.091/8.793,
+    8.217/3.613,0.686/1.452,5.687/0.603,4.746/0.091,9.147/1.600,
+    4.220/2.719,5.460/6.234,11.384/9.669,11.651/3.409,3.976/1.074,
+    4.891/3.431,10.130/14.013,13.230/4.429,19.738/7.693,3.316/10.477,
+    12.389/5.789,14.261/0.414,13.523/7.937,14.180/15.216,8.923/6.002,
+    18.172/6.288,6.653/3.076,8.954/11.900,10.806/2.798}
+    \draw[black!65,thin] (\x,\y) circle[radius=1.6pt];
+  \foreach \x/\y in {
+    -3.078/1.111,-0.448/4.508,2.950/-1.346,-0.426/2.305,-2.763/2.323,
+    6.793/-5.972,11.166/-4.383,8.739/-1.560,1.492/-5.871,6.168/-6.456,
+    6.414/-7.749,12.083/-8.971,12.613/-2.359,12.279/-0.691,16.411/-12.479,
+    2.562/-0.028,16.272/-8.701,10.198/-13.245,3.966/-12.937,11.453/-8.141,
+    5.090/-12.872,6.998/-9.418,11.265/-14.484,2.952/-8.469,10.971/-14.833,
+    15.109/-11.449,16.969/-17.388,6.985/-15.799,9.965/-8.286,6.411/-8.346,
+    15.480/-24.789,16.870/-8.287,15.577/-19.370,20.897/-9.633,17.406/-25.561,
+    19.403/-11.626,3.645/-21.047,11.405/-12.568,36.801/-20.633,16.072/-7.698,
+    14.731/-10.281,21.777/-14.374,23.373/-6.125,15.355/-7.701,11.630/-16.339,
+    7.551/-13.128,2.673/-6.627,21.023/-9.577,13.284/-14.724,16.296/-2.993,
+    29.105/-19.574,7.353/-17.943,23.202/-16.946,12.428/-10.143,25.972/-10.688,
+    12.200/-23.464,23.615/-18.061,17.776/-11.512,20.213/-10.466,31.762/-10.077,
+    36.475/-24.281,6.776/-20.985,37.888/-16.743,10.144/-19.737,9.583/-0.714,
+    10.871/-12.704,15.044/-17.837,11.936/-5.141,23.282/-3.616,14.729/-11.115,
+    16.337/-3.316,26.907/-5.275,8.750/-14.244,19.377/-16.935,23.600/-4.071,
+    34.502/-11.883,18.296/-1.795,7.942/-4.528,4.750/-5.498,4.118/-2.571,
+    16.534/-4.286,17.484/-9.366,10.143/-1.040,7.797/-3.891,9.622/-10.910,
+    15.648/-1.388,12.259/-7.969,3.417/-2.132,13.049/-9.872,4.159/-1.715,
+    -1.056/4.700,10.028/-1.089,7.988/-2.074,10.297/-1.638,10.135/-4.832}
+    \fill[blue!57!black,opacity=0.8] (\x,\y) circle[radius=1.65pt];
+  \node[below] at (17,-32) {Small later updates (\%)};
+  \node[rotate=90] at (-12.4,-5) {Large later updates (\%)};
+  \node[anchor=west,align=left] at (43,12) {\textbf{144 histories}};
+  \fill[blue!57!black] (44,6) circle[radius=1.65pt];
+  \node[anchor=west] at (45,6) {95 switch};
+  \draw[black!65,thin] (44,1) circle[radius=1.6pt];
+  \node[anchor=west] at (45,1) {49 agree};
+  \node[anchor=west,align=left] at (43,-13)
+    {Negative values\\favor finishing.\\Positive values\\favor continuing.};
+\end{tikzpicture}
+\caption{Two futures for each history through solve three. Each coordinate
+is the percentage change in sequence time from finishing the formulation
+instead of continuing individual promotions. In the lower right, 90
+histories favor continuing under small updates and finishing under large
+ones. Only five histories reverse in the other direction.}
+\label{fig:paired-futures}
+\end{figure}
+
+\FloatBarrier
+\section{Discussion and conclusion}
+\label{sec:conclusion}
+
+A planner can obtain the same robust decisions from a conventional
+counterpart. In the opening example two inequalities suffice. Residual
+compilation makes the proof obligation explicit and lets a cost policy
+decide when to pay for an equivalent representation. The distinction
+matters most when the proof of equivalence can be reused while the
+economics of enforcement change.
+
+Exactness protects the optimum while leaving the order of discovery
+open. In \Cref{thm:gap} the better initial bound costs the solver its
+earliest chance to learn an aggregate cut. The same history admits an
+update on which promotion saves every separation round. Together,
+\Cref{cor:frozen,ex:second-promotion} isolate the cost of committing
+before the update and the value of retaining a later decision on
+another row. The timing studies also charge for exercising that option.
+
+The strongest systems result is the reversal under incremental insertion.
+It changes the baseline against which a forecasting rule should be judged.
+The strongest limitation is the cost of starting badly. A favorable
+comparison with freezing can coexist with a loss to full compilation,
+even on the same sequences. Experiments on repeated solves should report
+both comparisons, charge the initial formulation and use matched histories
+to identify the information a policy actually has.
+
+\paragraph{A conventional baseline.}
+An earlier, separate comparison timed a hand-vectorized full LP
+alongside the compiler using HiGHS through CVXPY. It used six solves
+per model, six seeds per design, a single run per policy and margin
+changes up to 2\%. For 48 products and 96 rows of width 12, batching
+assembly and verification cut median time for the fully compiled plan over the
+sequence from 147.89 to 43.23 milliseconds with few tight limits and
+from 171.04 to 68.14 with crowded limits. With screening, the batched
+plan took 25.93 and 49.64 milliseconds against 27.44 and 50.78 for the
+vectorized LP. Both won on some inputs. The large gains against
+individual assembly largely disappear against a vectorized alternative.
+The measurements in \path{production.csv} include independent checks
+and use neither persistent HiGHS nor promotion.
+
+\paragraph{Scope and next tests.}
+All LP policies here enforce the same exact family. The experiments
+do not establish a general advantage over a directly implemented robust
+counterpart, a benefit on industrial data, or an improvement in the
+quality of the mathematical optimum. They also leave open whether the
+same revision mechanism is useful for conic atoms. The earlier conic
+experiments in \Cref{sec:earlier} concern initial selection and reuse.
+
+A practical test would replay a fixed stream of real production orders,
+vary the number and width of uncertain rows and measure the largest
+model that meets a replanning deadline at a common feasibility tolerance.
+A direct persistent counterpart, screening and continued promotion
+should face the same updates. Missed deadlines, failed checks and peak
+memory belong alongside time. A second test would vary how long price
+changes persist, then measure whether the gain from observing them covers
+the cost of waiting. Permanent promotion also leaves open the value of
+removing a dormant row and paying to install it again later.
+
+\paragraph{Reproducibility.}
+Commit \texttt{e886728e2b4f} contains the LP timing studies.
+Commit \texttt{5b470e67f6ef} adds the separation experiment and its
+tests. From the repository root, the following commands reproduce
+the master counts, check the timing summaries and repeat the controlled
+rotation.
+{\small
+\begin{verbatim}
+d=docs/benchmark_validation/budget
+uv run --locked python benchmarks/separation_gap.py \
+  | diff -u "$d/separation_gap.csv" -
+uv run --locked pytest -q tests/test_separation_gap.py
+for f in incremental incremental_repeated; do
+  uv run --locked python benchmarks/incremental_highs.py \
+    --summarize "$d/$f.csv"
+done
+for f in enforcement initial_plan revisit; do
+  uv run --locked python "benchmarks/$f.py" --summarize "$d/$f.csv"
+done
+uv run --locked python benchmarks/incremental_highs.py --rotation
+uv run --locked python benchmarks/master_solves.py \
+  --score "$d/master_solves_audit.csv"
+uv run --locked python benchmarks/master_solves.py \
+  --replication --score "$d/master_solves_audit_replication.csv"
+\end{verbatim}
+}
+The accompanying study notes give generator dimensions, seed ranges,
+software settings and commands for fresh runs. The CSV arms
+\texttt{unlimited}, \texttt{frozen} and \texttt{rounds} denote Continue,
+Freeze and the round forecast. The insertion study instead uses
+\texttt{recurrence} for its earlier cost rule. The size and checkpoint
+rules are experimental benchmark policies.
+
+\appendix
+\section{Wasserstein and divergence residuals}
 \label{sec:transport-divergence}
 
 \subsection{Wasserstein--1}
@@ -738,13 +1710,12 @@ where $\widehat\xi\sim\widehat\mu$. If $h$ is $L$-Lipschitz, then
 \le
 \mathbb E_{\widehat\mu}[h]+\rho L.
 \]
-The Lipschitz expression is an upper envelope; it is exact only when the dual
-attains the corresponding sharpness conditions.
+The envelope is exact precisely when $\lambda=L$ minimizes the dual.
 \end{proposition}
 
 \begin{proof}
 The equality is the standard Kantorovich dual for Wasserstein DRO on compact
-metric spaces; see, for example, \citet{Villani2009} and robust reformulations
+metric spaces. See \citet{Villani2009} and robust reformulations
 in \citet{EsfahaniKuhn2018,ShafieeAbadeh2015,GaoKleywegt2016,BlanchetMurthy2019}.
 If $h$ is $L$-Lipschitz, then
 $h(\xi)-Ld(\xi,\widehat\xi)\le h(\widehat\xi)$ for every $\xi,\widehat\xi$.
@@ -763,7 +1734,7 @@ upper envelope
 when a Lipschitz certificate is the desired tractable approximation. The upper
 envelope is often exact in unbounded or directionally sharp models, for example
 when the optimal transport can move mass along directions attaining the
-Lipschitz slope; precise existence and dual-attainment conditions are treated
+Lipschitz slope. Precise existence and dual-attainment conditions are treated
 in \citet{GaoKleywegt2016,BlanchetMurthy2019}. On a compact space the compiler
 should still record this as an upper envelope unless those sharpness conditions
 are verified.
@@ -772,8 +1743,10 @@ If $a\mapsto h_a(\xi)$ is convex for each $\xi$, then
 \[
 a\mapsto \sup_{\mu\in\mathcal U_\rho}\mathbb E_\mu[h_a]
 \]
-is convex. The Kantorovich dual epigraph is therefore solver-friendly whenever
-the inner supremum in the dual preserves convexity in $a$.
+is convex. A finite solver representation additionally requires a tractable
+description of the inner supremum and expectation. At $\rho=0$ the
+primal value is the nominal expectation, even if a finite optimal dual
+slope is unavailable.
 
 \subsection{\texorpdfstring{$f$}{f}-divergence balls}
 
@@ -796,7 +1769,7 @@ below is finite for some $\eta>0,\lambda\in\R$ and that the usual Fenchel
 closedness condition for the density moment problem holds. Then the residual of
 $h$ over
 \[
-\mathcal U_\rho^f:=\{\mu:D_f(\mu\|\widehat\mu)\le\rho\}
+\mathcal U_\rho^f:=\{\mu\ll\widehat\mu:\mu\text{ is a probability measure},\ D_f(\mu\|\widehat\mu)\le\rho\}
 \]
 has the dual representation
 \[
@@ -811,7 +1784,7 @@ f^*\left(\frac{h-\lambda}{\eta}\right)
 \right]
 \right\},
 \]
-where the last term is the closed perspective of $f^*$:
+where the last term uses the closed perspective of $f^*$, defined by
 \[
 \eta f^*((h-\lambda)/\eta)
 :=\operatorname{cl\,persp}_{f^*}(\eta,h-\lambda).
@@ -823,7 +1796,7 @@ $(f^*)^\infty(h-\lambda)$.
 \begin{proof}
 This is the Fenchel dual of the moment problem with density
 $d\mu/d\widehat\mu$, normalization constraint, and divergence
-budget; see \citet{Csiszar1967,NamkoongDuchi2016,RahimianMehrotra2019}. The
+budget. See \citet{Csiszar1967,NamkoongDuchi2016,RahimianMehrotra2019}. The
 scalar variables $\eta$ and $\lambda$ are the Lagrange multipliers for the
 divergence budget and probability normalization.
 \end{proof}
@@ -833,7 +1806,7 @@ exponential-cone epigraphs, $\chi^2$-type divergences often emit SOC or
 quadratic epigraphs, and a generic $f$ emits a convex-dual certificate without
 necessarily yielding a standard conic form.
 
-\section{Ellipsoidal Residuals and SOCP Compilation}
+\section{Ellipsoidal residuals and SOCP compilation}
 \label{sec:ellipsoid}
 
 Let
@@ -903,7 +1876,7 @@ Thus the residual envelope is
 F(a)+r(a)+\rho\|C^{-T}s(a)\|_2
 \right\}.
 \]
-If $s(a)$ is affine and $F,r$ have conic epigraphs, this is SOCP-representable:
+If $s(a)$ is affine and $F,r$ have SOCP epigraphs, we can
 introduce $u,t$ and impose
 \[
 \|C^{-T}s(a)\|_2\le u,\qquad \rho u\le t,\qquad u\ge0.
@@ -921,7 +1894,7 @@ P(a,b)=\iota_{\{z:z\le\gamma(a)\}}(\langle s(a),b\rangle),
 \qquad
 Q(b)=\iota_{\mathcal E(C,\rho)}(b).
 \]
-This indicator payload is a feasibility encoding: satisfied inequalities
+Under this encoding satisfied inequalities
 contribute zero cost, while violated inequalities contribute $+\infty$ and are
 excluded by the min-plus envelope.
 By \Cref{lem:ellipsoid-support}, the compiled constraint is
@@ -934,7 +1907,7 @@ If $s$ and $\gamma$ are affine, this is a second-order cone constraint.
 
 \begin{example}[Robust conic regression]
 \label{ex:robust-conic-regression}
-Consider
+For $\eta\ge0$ consider
 \[
 \min_{x\in\R^p}\ \|Ax-y\|_2+\eta\|x\|_2
 \]
@@ -1005,10 +1978,10 @@ where $A\in\R^{n\times p}$ and $b_i\in\R^{d_i}$. The compiler certificate is
 exact, so \Cref{thm:compiler-soundness} says the projected feasible set in $x$
 is precisely the original robust feasible set.
 
-\section{Quadratic Payloads and S-Lemma Compilation}
+\section{Quadratic payloads and S-lemma compilation}
 \label{sec:s-lemma}
 
-Now let the uncertain-direction payload be quadratic:
+Consider the quadratic payload
 \[
 P(a,b)=r(a)+s(a)^\top b+\frac12 b^\top H(a)b,
 \qquad H(a)=H(a)^\top.
@@ -1112,30 +2085,16 @@ the subproblem, but the SDP may be an upper envelope rather than an exact
 reformulation.
 \end{remark}
 
-\section{Current Prototype: Cost-Modeled Partial Compilation}
-\label{sec:prototype-methodology}
-
-For each atom the prototype records the proposed template, certificate
-label and model scope. It then chooses between compiling an eligible
-rewrite and checking the atom with an oracle. The default policy accepts
-exact rewrites and upper envelopes for the original model. Relaxations
-require explicit acceptance of both their label and their modified scope.
-
-The exactness checks are compiler obligations rather than informal semantic
-claims. Residual templates enter through a disciplined grammar that records the
-convexity, concavity, and conic-representability assumptions needed by each
-certificate. Arbitrary user expressions are not treated as exact merely because
-a formal residual identity can be written down.
+\section{Earlier conic experiments and oracle costs}
+\label{sec:earlier}
 
 \subsection{Implementation-level oracle accounting}
 \label{subsec:oracle-accounting}
 
 Cutting-plane methods with pessimizing oracles are standard when a closed robust
-counterpart is unavailable~\citep{MutapcicBoyd2009}. For atoms matching an exact
-row of \Cref{tab:residual-templates}, that oracle layer is a missed compilation
-opportunity. The accounting below, refined by the benchmarks, measures the
-extra tolerance-coupled oracle layer in a stack that fails to apply a known
-exact certificate; it is not an oracle lower bound for all algorithms.
+counterpart is unavailable~\citep{MutapcicBoyd2009}. This diagnostic prices an inner numerical oracle under a stipulated
+cost model. The same atom also has an analytic oracle, so the estimate
+is specific to the chosen implementation.
 
 \begin{proposition}[Accounting diagnostic for missed residual templates]
 \label{prop:oracle-accounting}
@@ -1165,7 +2124,8 @@ O\!\left(N_{\mathrm{it}}\cdot \mathsf{LinSys}(n,k)\right),
 \qquad
 N_{\mathrm{it}}=O(\log(1/\varepsilon)),
 \]
-where $k=\sum_i(d_i+1)$ is the aggregate SOC size.
+for fixed dimensions and standard path-following assumptions, where
+$k=\sum_i(d_i+1)$ is the aggregate SOC size.
 
 By contrast, suppose a modeling stack does not match this exact template and
 passes each inner maximization to a black-box support oracle with stipulated
@@ -1176,7 +2136,7 @@ cost
 \Theta(d_i^\omega\log(1/\delta)),
 \qquad \omega\in[2,3].
 \]
-If the method uses $K_{\mathrm{eval}}$ such oracle calls per outer iteration,
+If the method uses $K_{\mathrm{eval}}$ such calls per atom per outer iteration,
 then its per-iteration modeled oracle overhead is
 \[
 T_{\mathrm{oracle}}(\delta)
@@ -1198,9 +2158,10 @@ The SOCP formulation follows from \Cref{lem:ellipsoid-support}. Standard
 path-following interior-point estimates give the stated iteration count and
 linear-system bottleneck for conic programs
 \citep{NesterovNemirovskii1994,Renegar2001,BoydVandenberghe2004}. The oracle
-comparison is by assumption: each value or subgradient call invokes the modeled
+comparison assumes each value or subgradient call invokes the modeled
 support routine. The compiled problem evaluates the support functions by conic
-constraints instead, so the stipulated inner oracle layer is absent.
+constraints instead, so the stipulated inner oracle layer is absent during the solve. The
+compiler still pays for final verification.
 \end{proof}
 
 \begin{remark}[Quadratic atoms]
@@ -1213,120 +2174,9 @@ or, for the fixed-Hessian spectral lift, a collection of small second-order
 cones. Each formulation requires its own cost estimate.
 \end{remark}
 
-\begin{remark}[Not a lower bound]
-\Cref{prop:oracle-accounting} is not a lower-bound theorem against all methods.
-It compares two implementations: one that treats the robust inner maximizations
-as oracles, and one that uses the residual support-function compilation. A
-method that already substitutes the support function has already performed the
-same compilation.
-\end{remark}
-
-\subsection{Compile-or-oracle decisions}
-\label{subsec:compile-or-oracle}
-
-For each robust atom $i$, let the compiler record
-\[
-\mathsf{cert}_i\in\{\mathrm{exact},\mathrm{upper},\mathrm{relaxation},\mathrm{oracle}\},
-\]
-a solver representation cost $\mathsf{ConeCost}_i$, and an oracle cost model
-$\mathsf{OracleCost}_i(\delta)$. A simple decision rule is
-\[
-\text{compile atom }i
-\quad\Longleftrightarrow\quad
-\mathsf{ConeCost}_i
-\le
-\widehat K_i\,\mathsf{OracleCost}_i(\delta)
-\quad\text{and}\quad
-\mathsf{cert}_i\ \text{is acceptable}.
-\]
-In version 0.3.0 this comparison applies after certificate, scope and
-cone-size restrictions. The built-in score uses a configured call count
-$\widehat K_i$ (default ten) and a per-call proxy
-$d_i^{2.5}\log(1/\delta)$ with a nominal tolerance (default $10^{-3}$).
-Numerical verification uses the tolerance requested for the solve.
-Optional screening solves the nominal problem once, calls each oracle
-and defers inactive atoms. Screening supplies an active fraction to
-the selector and leaves $\widehat K_i$ unchanged.
-
-The cone score counts scalar equalities and inequalities, squared SOC
-dimensions and cubed semidefinite block sizes. The original quadratic
-SDP scores $(d_i+1)^3+1$. The unit-ball SDP adds $d_i$ equalities.
-The spectral lift uses $d_i$ cones of dimension three, $d_i$ linking
-equalities and two scalar inequalities, scoring $10d_i+2$. Automatic
-selection considers the spectral lift from dimension four for isolated
-atoms and from dimension two for compatible groups. Poorly scaled
-geometry triggers the unit-ball SDP. Other coefficient exclusions and
-small dimensions retain the original SDP. The compiler can stack
-selected spectral lifts of different dimensions in CVXPY. Each atom
-retains its own multiplier, bound, certificate and verification check.
-
-An optional calibrated selector estimates elapsed time for compilation
-and retained cuts. For $N$ solves it compares
-$T_{\rm first}+(N-1)T_{\rm later}$ for each plan. The first interval
-includes setup and the later term is a mean per update. By default
-it defers an eligible atom if the predicted compilation time exceeds
-$1.5$ times the predicted time for cuts. Separate fits cover the original
-SDP and the individual and batched spectral policies. The unit-ball SDP
-uses the score rule. A caller can supply paired local timings for a
-matching unscreened spectral model and a representative update pattern.
-These estimates compare whole workloads. Summing them across atoms would
-count the same setup and solves repeatedly.
-
-\subsection{Hybrid master--oracle contract}
-\label{subsec:hybrid-algorithm}
-
-Partition the robust atoms into
-\[
-I_{\mathrm{conic}},\qquad I_{\mathrm{env}},\qquad I_{\mathrm{oracle}},
-\]
-where $I_{\mathrm{conic}}$ contains exact conic residuals selected by the cost
-model, $I_{\mathrm{env}}$ contains conservative upper envelopes, and
-$I_{\mathrm{oracle}}$ contains atoms left to pessimizing oracles. The
-compiler returns this partition and the associated certificate metadata.
-For original-model exact and conservative rewrites, the public solver
-implements the following loop.
-\begin{enumerate}[leftmargin=*, itemsep=0.35ex]
-\item Solve the current master problem to obtain $x^k$.
-\item For each original atom $i$, obtain numerical bounds on
-$R_i(x^k)=\sup_{b\in U_i}\phi_i(x^k,b)$.
-\item If all upper bounds and master constraint violations are within
-tolerance, record verification and return the objective at $x^k$.
-\item For violations witnessed by scenarios of deferred atoms, add cuts
-and re-solve the master. If verification fails or the iteration budget
-is exhausted, report failure.
-\end{enumerate}
-
-\begin{proposition}[Hybrid certificate soundness]
-\label{prop:hybrid-soundness}
-Suppose atoms in $I_{\mathrm{conic}}$ have exact conic certificates, atoms in
-$I_{\mathrm{env}}$ have upper-envelope certificates, and each oracle call for
-$i\in I_{\mathrm{oracle}}$ returns either a valid violated cut for the robust
-atom or a certificate $R_i(x^k)\le\varepsilon_i$. If the master terminates at
-$x^k$ with every oracle atom certified as $R_i(x^k)\le\varepsilon_i$, then
-$x^k$ is robust feasible for all compiled and envelope atoms and is feasible up
-to $\max_i\varepsilon_i$ on the oracle atoms. If all oracle tolerances are zero,
-then $x^k$ is robust feasible for the original atoms; if the envelope
-certificates are also exact, the conic/envelope projection is exact rather than
-conservative.
-\end{proposition}
-
-\begin{proof}
-Exact conic atoms are feasible by \Cref{thm:compiler-soundness}. Upper-envelope
-atoms are conservative: enforcing $\widehat R_i(x)\le0$ implies
-$R_i(x)\le0$. Oracle-managed atoms are handled by their returned certificates:
-at termination $R_i(x^k)\le\varepsilon_i$ for each such atom. Taking the maximum
-oracle tolerance gives the stated approximate feasibility bound; setting all
-tolerances to zero gives ordinary robust feasibility.
-\end{proof}
-
-This contract makes the correctness status local to each piece: exact conic
-atoms preserve feasibility, upper envelopes are conservative, and oracle atoms
-carry the standard cutting-plane termination or approximation obligations.
-
-Warm-starting is treated as an implementation variable rather than a theorem.
-Interior-point solvers provide robust accuracy but limited warm starts for
-repeatedly changing masters, so the benchmark suite reports cached compilation
-and warm-cut behavior separately from solver-core time.
+The diagnostic concerns a particular oracle implementation. Any
+method that substitutes the analytic support function has already
+performed the same compilation.
 
 \subsection{Empirical methodology}
 \label{subsec:empirical-methodology}
@@ -1352,7 +2202,7 @@ oracle loop terminates at its own inner tolerance but fails final robust
 feasibility are marked infeasible rather than counted as oracle wins. Repeated
 rows report medians and min/max ranges.
 
-The benchmark suites vary five deployable axes: controlled activity at fixed
+The benchmark suites cover controlled activity at fixed
 certificate family, a fixed-activity quadratic grid for the S-lemma SDP
 crossover, tolerance coupling, amortized repeated solves, and a
 leave-one-suite-out decision-rule validator. The validator uses only
@@ -1383,7 +2233,7 @@ so values above one mean compilation is faster and values below one mean the
 oracle baseline is faster. ``Uplift'' uses the same convention.
 
 \begin{center}
-\small
+\footnotesize
 \begin{tabular}{>{\raggedright\arraybackslash}p{0.25\linewidth}
                 >{\raggedright\arraybackslash}p{0.45\linewidth}
                 >{\raggedright\arraybackslash}p{0.22\linewidth}}
@@ -1400,8 +2250,7 @@ At 50\% activity, S-lemma SDP compilation wins on solver-core time for small
 blocks, is near parity around dimension 12, and loses by dimension 20. Wall
 time remains below parity because CVXPY modeling overhead dominates these
 small runs. &
-There is a crossover within one certificate class; the SDP block size is the
-dominant driver. \\
+The crossover occurs within one certificate class as SDP block size grows. \\
 \addlinespace
 SOCP activity sweep &
 For exact ellipsoidal support atoms with analytic pessimizers, core ratios sit
@@ -1423,10 +2272,10 @@ Amortization helps, but full compilation is not always the right repeated-solve
 strategy. \\
 \addlinespace
 Decision-rule validation &
-With leave-one-suite-out validation and non-leaky features, the prototype
+With leave-one-suite-out validation and features available before timing, the prototype
 predicts 43 of 49 solver-core winners and 40 of 49 wall-time winners when
 wall-time modeling proxies are included. &
-The cost model is executable and partially predictive, not just prose. \\
+Prediction errors remain even when both strategies use exact templates. \\
 \bottomrule
 \end{tabular}
 \refstepcounter{table}\label{tab:benchmark-findings}
@@ -1483,73 +2332,13 @@ and retained cuts for 30 fits. For 30 fits the median was 152 ms with
 selection and 409 ms with compilation. At step $10^{-3}$ it selected
 compilation, taking 411 ms against 391 ms for cuts. Each fit passed
 verification at $10^{-6}$. The
-\href{https://github.com/nahuaque/residopt/tree/main/docs/benchmark_validation/batching}{protocol and per-network timings}
+\href{https://github.com/nahuaque/residopt/tree/v0.3.0/docs/benchmark_validation/batching}{protocol and per-network timings}
 separate calibration from evaluation.
 
 The local comparison assumes the update pattern is known and excludes
 the cost of collecting earlier sequences. The timings use CLARABEL through
 CVXPY on a single machine. Solver choice, canonicalization overhead and
 the synthetic instance families limit generalization.
-
-\section{Compiler Workflow}
-\label{sec:workflow}
-
-A residual compiler follows a short checklist.
-\begin{enumerate}[leftmargin=*, itemsep=0.35ex]
-\item \textbf{Expose the quantifier skeleton.} Identify the existential
-decisions, the universal uncertainty variables, and the scalar payload
-$\Phi_x(a,b)$.
-\item \textbf{Choose the enrichment.} In this paper the main base is
-$\Rmin$, with transport and divergence structures entering through residual
-duals.
-\item \textbf{Compute the residual.} Replace
-$\sup_b(P(a,b)\dotminus Q(b,x))$ by a support function, Kantorovich dual, divergence
-dual, SOCP, or SDP epigraph.
-\item \textbf{Emit a certificate.} Mark each residual as exact, an upper
-envelope, or a relaxation, using the language of \Cref{def:certificate}.
-\item \textbf{Check exactness.} Use Sion/\BC{} hypotheses or the template
-obligations in \Cref{tab:residual-templates} when the compiled residual is
-claimed equal to the original alternation. Otherwise leave the certificate as a
-sound upper envelope or declared relaxation.
-\item \textbf{Screen when useful.} Solve the nominal problem and pessimize once
-over matched atoms to estimate activity before committing to full compilation.
-\item \textbf{Choose a strategy.} Use a cost model to decide whether to compile
-an eligible rewrite or expose the atom to a pessimizing oracle.
-\item \textbf{Return the hybrid contract.} Build or return a master problem
-containing selected conic certificates and cuts from oracle atoms, as in
-\Cref{subsec:hybrid-algorithm}.
-\end{enumerate}
-
-\section{Conclusion}
-\label{sec:conclusion}
-
-Residual compilation is a middle ground between hand-derived robust
-counterparts and purely oracle-based robust optimization. The enriched Kan
-comparison supplies the residual envelope, exactness results say when it is
-faithful, and certificates make the compiler's soundness status explicit. The
-benchmarks add the systems lesson: the question is not whether compilation is
-always faster, but when to spend modeling effort up front and when to leave
-uncertainty behind an oracle.
-
-This distinction is concrete in heterogeneous robust models. Portfolio
-construction, robust regression, distributionally robust classification,
-supply-chain planning, and control design often mix cheap support-function atoms
-with heavier quadratic, transport, or divergence components. The prototype
-targets that setting: compile cheap exact pieces, screen for active uncertain
-constraints, cache repeated solves, and reserve oracle certificates for atoms
-whose conic representation is too large. The payoff is not just speed but a more
-reliable modeling stack: oracle tolerances are tied to requested robust
-feasibility, conservative envelopes are labeled, and hybrid outputs record which
-residuals were exact, relaxed, or oracle-managed.
-
-The prototype is informative because it does not win every row. The SDP
-crossover rules out ``always compile'' as a strategy; the tolerance sweep shows
-that loose inner oracles can silently invalidate a robust solution; and the
-amortization experiments show that repeated solves can reverse a one-shot
-decision and that stale cuts need to be dropped or aggregated. Together, these
-results position residual compilation as a measured strategy layer for robust
-optimization software: decide which residuals to compile, approximate
-conservatively, or leave under oracle management.
 
 \section*{Declarations}
 
@@ -1562,26 +2351,34 @@ The author declares no competing interests.
 
 \medskip
 \noindent\textbf{Author contributions.}
-Sole author: conceptualization, methodology, formal analysis, and writing.
+The sole author contributed the concept, methodology, formal analysis and writing.
 
 \medskip
 \noindent\textbf{Acknowledgments.}
-The author used large language models for drafting, proofing, and \LaTeX{} formatting assistance, and for critical review suggestions: ChatGPT (GPT 5.5), Claude Fable 5. The author is responsible for the content and any errors.
+ChatGPT (GPT 5.5) and Claude Fable 5 assisted with drafting,
+proofreading, \LaTeX{} formatting and review. Codex assisted with
+the separation construction and proof, implementation, literature
+review, manuscript revision and analysis of the saved results. The author
+is responsible for the content and any errors.
 
 \medskip
 \noindent\textbf{Code and data availability.}
 The research prototype is available at
 \href{https://github.com/nahuaque/residopt}{github.com/nahuaque/residopt}.
-The frozen CSV snapshot used for the benchmark table, together with the run
-commands, solver versions, and seeds, is included in the Zenodo deposit and is
-mirrored in the benchmark artifact directory under \texttt{docs/}.
+The earlier Zenodo deposit covers the July benchmark snapshot. The
+subsequent conic and LP experiments have separate repository artifacts.
+The LP measurements are in \path{docs/benchmark_validation/budget/}
+at the commits specified in \Cref{sec:conclusion}.
 
 \medskip
 \noindent\textbf{License.}
 This preprint is distributed under the Creative Commons Attribution 4.0
 International (CC BY 4.0) license.
 
+\begingroup
+\small
 \bibliographystyle{plainnat}
 \bibliography{ResidualCompilation}
+\endgroup
 
 \end{document}
