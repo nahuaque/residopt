@@ -208,6 +208,14 @@ Of 132 eligible sequences, **73 saved solves, 53 tied and six needed
 more**. The replay measures the net effect of a batch. It cannot say
 which rows interacted or whether those interactions explain all six losses.
 
+A [two-row construction and proof](benchmark_validation/budget/separation_gap.md)
+shows that the increase can be arbitrarily large. With A deferred, the
+first candidate reveals a scenario of B that blocks every competing
+product at once. Compiling A rules out that candidate. The same oracle
+then finds B's aggregate cut last. With $m$ possible cuts for B, the
+update takes $m+1$ masters instead of two. Allowing B to be promoted
+on its second violation brings that count down to three.
+
 One direct test would replay the same history four ways, promoting
 neither row, A alone, B alone or both. Compare the joint saving with
 the sum of the two individual savings. Measure elapsed time as well as

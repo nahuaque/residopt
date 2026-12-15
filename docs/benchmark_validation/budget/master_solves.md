@@ -86,6 +86,11 @@ saving. The replay is conditional on a proposal and a frozen continuation.
 It tests one decision per eligible sequence and cannot measure the value
 of all the overlapping decisions in a fully adaptive run.
 
+A [separate construction](separation_gap.md) shows how a negative saving
+can arise. Promoting one row can prevent another row from discovering
+a useful cut early. The replay alone cannot identify the cause of the
+six observed increases.
+
 ## How the forecast works
 
 A **master solve** is one optimization of the current LP. A parameter

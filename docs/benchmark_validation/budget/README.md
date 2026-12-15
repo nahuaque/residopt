@@ -16,6 +16,8 @@ The [cross-family study](families.md) compares cost-aware and unlimited
 incremental promotion on blending, routing and shift coverage problems.
 The [follow-up study](master_solves.md) estimates avoided master solves
 directly and tests individual promotion decisions by replay.
+A [two-row counterexample](separation_gap.md) proves a sharp bound on
+how much promoting one row can increase the work of separating another.
 
 ## Six consecutive solves
 
