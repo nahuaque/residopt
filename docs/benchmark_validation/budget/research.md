@@ -22,9 +22,10 @@ paired geometric means and hold the first solve fixed within each pair.
 | Does forecasting the savings improve on a simple rule? | [No consistent speedup](#does-estimating-avoided-master-solves-help) over promoting each eligible row on its second violation, with no batch limit. |
 | Does revision beat the best fixed choice across families? | [It depends on the workload](#adaptive-and-fixed-enforcement). Unlimited promotion beat the fastest measured fixed strategy on 29 of 32 blending sequences and none of the 32 routing sequences. |
 | Can size alone predict when to compile? | [Only partly](#choosing-before-solve-one). On 160 fresh sequences a size rule beat unlimited promotion by 5.3% overall but took 1.0% longer than full compilation. |
+| Does waiting for two updates improve the choice? | [The tested rule](#revisiting-the-plan-after-solve-three) took 6.2% longer than the initial size rule. Compiling all remaining rows helped most when large updates followed. |
 
-**Research priority.** Test whether [observing the first few updates](#next-experiment)
-improves on deciding from the initial LP alone.
+**Research priority.** Measure [how long an update pattern must persist](#next-experiment)
+to justify committing more rows to the LP.
 The evidence so far comes from synthetic continuous LPs on one machine.
 Performance on industrial workloads and the separate contribution of
 richer certificate labels remain open questions.
@@ -315,16 +316,39 @@ LPs. Requiring a single choice for both continuations cost at least
 [comparison](initial_plan.md#what-can-the-starting-lp-tell-us) includes
 timing noise and applies only to full and unlimited.
 
+## Revisiting the plan after solve three
+
+The [checkpoint study](revisit.md) tested 72 fresh LPs in six families.
+Each had four paths, crossing small and large early updates with small
+and large later ones. After three verified solves with unlimited
+promotion, the rule compiled all remaining rows if an observed change
+exceeded 10%. Otherwise it continued with unlimited promotion.
+
+The rule saved 1.7% against unlimited when the update range persisted
+and cost 4.9% more when it switched. Across the equally weighted paths,
+it took 1.5% longer than unlimited, 4.8% longer than full compilation and
+6.2% longer than the initial size rule. The experiment gives both
+futures equal weight for each history, so the early update range carries
+no predictive information about the later range by design.
+
+For [95 of 144 identical early histories](revisit.md#how-much-could-better-decisions-save),
+the faster continuation changed with the future. Even selecting the
+better continuation on each path in hindsight took 1.009× the time of
+the size rule across this sample. That comparison includes timing noise
+and covers only two continuations after three solves. In routing, even
+this hindsight choice cost 28.5% more than full compilation.
+
 ## Next experiment
 
-Can the first few updates tell us when to finish compiling the remaining
-rows? Compare a policy that starts on cuts and revisits that choice once
-against full compilation, unlimited promotion and the size rule. Use only
-past observations, charge for the initial solves and any insertion, and
-keep the same independent checks. Include fresh sizes and pairs with
-identical early histories that later diverge. Wide procurement is a
-useful test because the faster method changed with update size on nine
-of ten starting LPs.
+How persistent must large updates be for a decision based on recent
+history to pay off? In procurement, finishing beat unlimited in all
+24 cases with large later updates and only two with small later updates.
+Use fresh paths with different durations of large changes and unknown
+switch times. Keep the initial size rule as a control, retain its up-front
+choice on inexpensive LPs, and charge for any later insertions. Compare
+with continuing unlimited promotion on the same histories. A useful
+test on planning data would estimate how often those patterns occur
+and how long they last before proposing a default.
 
 ### Workload hypotheses to test
 

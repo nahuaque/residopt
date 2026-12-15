@@ -51,6 +51,29 @@ def test_incremental_policy_flag(bad):
     assert not CostAwarePromotionPolicy().incremental_highs
 
 
+def test_between_solve_completion_preserves_authorization_and_diagnostics():
+    model, margin = build()
+    margin.value = [-1, -1]
+    assert model.solve(**NATIVE) == pytest.approx(0)
+    workspace = model._highs._highs
+    initial = model.decisions[0].reason
+    assert model._install_exact(promote={"a"}, promotion_reason="checkpoint") == ("a",)
+    reason = model.decisions[0].reason
+    assert "checkpoint" in reason and initial in reason and "violations" not in reason
+    assert model.certificates[0].diagnostics[-1] == reason
+    margin.value = [1, 1]
+    assert model.solve(**NATIVE) == pytest.approx(2)
+    assert model._highs._highs is workspace
+    assert model.solve_report.highs.promotion_updates == 1
+    assert model.solve_report.robust_feasible and not model.solve_report.promotions
+
+    frozen, _ = build()
+    frozen._violation_counts.clear()
+    with pytest.raises(ValueError, match="authorized"):
+        frozen._install_exact(promote={"a"}, promotion_reason="checkpoint")
+    assert len(frozen.oracle_atoms) == 1
+
+
 @pytest.mark.parametrize("batch", [False, True])
 def test_mixed_templates_extend_without_recanonicalization_and_restore_duals(batch):
     # An unrelated variable precedes x. Verify signs, offsets, row shapes,

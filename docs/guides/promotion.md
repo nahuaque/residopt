@@ -10,7 +10,9 @@ Benchmark against full compilation and nominal screening on your own
 updates. In the [four-family comparison](../benchmark_validation/budget/enforcement.md),
 continued promotion helped most on blends with large price changes.
 Compiling all eight hub constraints up front won every routing comparison
-against unlimited promotion.
+against unlimited promotion. The [checkpoint study](../benchmark_validation/budget/revisit.md)
+also found that waiting three solves to finish compiling routing rows
+was costly, even when the best continuation was known in hindsight.
 
 ## Promoting on repeated violations
 

@@ -47,13 +47,18 @@ def generate(shape, regime, seed):
     if shape == "staffing":
         return study.staffing(rng, spread, solves, periods=16)
 
-    # Mask after drawing the coefficients to keep the nominal LP identical.
     family, width = shape.split("_")
-    m, n = 12, 48
+    return portfolio(
+        rng, family, spread, solves, m=12, n=48, width={"narrow": 8, "wide": 24}[width]
+    )
+
+
+def portfolio(rng, family, spread, solves, *, m, n, width):
+    # Mask after drawing the coefficients to keep the nominal LP identical.
     a = rng.uniform(0.5, 1.5, (m, n))
     losses = a * rng.uniform(0.15, 0.55, (m, n))
     ranks = rng.permuted(np.tile(np.arange(n), (m, 1)), axis=1)
-    losses[ranks >= {"narrow": 8, "wide": 24}[width]] = 0
+    losses[ranks >= width] = 0
     if family == "allocation":
         # Maximize return with a unit budget and exposure caps. Equal weights
         # remain feasible under any loss vector of budget 2.5.
@@ -63,7 +68,7 @@ def generate(shape, regime, seed):
             a, losses, limits, costs, 0.12, np.ones((1, n)), np.ones((solves, 1))
         )
     if family == "procurement":
-        # Each group supplies exactly three units. Twelve minimum quality
+        # Each group supplies exactly three units. Minimum quality
         # requirements allow for uncertain yields from individual suppliers.
         groups = np.repeat(np.eye(4), n // 4, axis=1)
         costs = study._prices(rng, rng.uniform(0.8, 1.2, n), spread, solves)
@@ -76,7 +81,7 @@ def generate(shape, regime, seed):
             groups,
             np.full((solves, 4), 3.0),
         )
-    raise ValueError(shape)
+    raise ValueError(family)
 
 
 def cases():

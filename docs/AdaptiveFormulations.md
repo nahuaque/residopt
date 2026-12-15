@@ -287,9 +287,16 @@ how large a model each policy can handle before missing the deadline.
 Report missed updates and verification failures alongside elapsed time
 and peak memory. That practical benefit remains untested.
 
-The [next experiment](benchmark_validation/budget/research.md#next-experiment)
-asks what the first few updates reveal. To study removal, extend the rotation
-experiment to longer absences and more resources.
+The [checkpoint experiment](benchmark_validation/budget/revisit.md)
+gave the compiler two updates before a one-time decision to compile
+all remaining rows. For 95 of 144 matched early histories, the faster
+continuation depended on what happened next. Each history had an
+equal chance of small and large later updates in this design. The
+[next question](benchmark_validation/budget/research.md#next-experiment)
+is how long a pattern must persist to make early observations useful.
+
+To study removal, extend the rotation experiment to longer absences
+and more resources.
 Compare two continuations of the same history while a group stays slack,
 keeping its counterparts in one and rebuilding without them in the other.
 Account separately for the rebuild, the cost of carrying inactive rows

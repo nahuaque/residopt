@@ -178,8 +178,10 @@ def fixed_plan(arm):
     return select
 
 
-def trial(arm, data, *, trace=None, record_sizes=False, choose=None):
+def trial(arm, data, *, trace=None, record_sizes=False, choose=None, checkpoint=None):
     """Run a fresh sequence. The unified comparison also records native LP sizes."""
+    if checkpoint is not None and not 1 <= checkpoint.step < len(data.costs):
+        raise ValueError("the checkpoint needs a verified prefix and a continuation")
     start = perf_counter()
     if choose is not None:
         arm = choose(data.losses)
@@ -234,7 +236,23 @@ def trial(arm, data, *, trace=None, record_sizes=False, choose=None):
     )
     initial = {a.atom_id for a in atoms} - {a.atom_id for a in model.oracle_atoms}
     reports, values, solutions, sizes = [], [], [], []
+    completed = ()
+    decision = assembly = 0.0
     for step in range(solves):
+        if checkpoint is not None and step == checkpoint.step:
+            prefix = perf_counter() - start
+            finish = checkpoint.decide(
+                data.costs[:step], None if data.demands is None else data.demands[:step]
+            )
+            decision = perf_counter() - start - prefix
+            if finish:
+                remaining = {a.atom_id for a in model.oracle_atoms}
+                if remaining:
+                    completed = model._install_exact(
+                        promote=remaining,
+                        promotion_reason="compiled remaining budget rows at the workload checkpoint",
+                    )
+                assembly = perf_counter() - start - prefix - decision
         if arm == "frozen" and step == 1:
             model._violation_counts.clear()
         data.update(step, cost, demand)
@@ -295,24 +313,28 @@ def trial(arm, data, *, trace=None, record_sizes=False, choose=None):
                 or (selected and step == solves - 1)
             ):
                 raise RuntimeError("inconsistent promotion decisions")
-        added = sum(
-            atoms[int(name)].uncertainty_dimension + 1 for name in r.promoted_atoms
-        )
-        retained += r.cuts_added - r.cuts_retired
+        # A between-solve installation is synchronized by the next master.
+        batch = completed if checkpoint is not None and step == checkpoint.step else ()
+        edits = batch + r.promoted_atoms
+        added = sum(atoms[int(name)].uncertainty_dimension + 1 for name in edits)
+        deleted = r.cuts_retired + (retained if batch else 0)
+        retained += r.cuts_added - deleted
         if (
             h.builds != int(step == 0)
             or h.builds + h.reuses != r.rounds
             or h.promotion_columns != added
             or h.promotion_rows != added
-            or h.promotion_updates != len({p.round_number for p in r.promotions})
+            or h.promotion_updates
+            != len({p.round_number for p in r.promotions}) + bool(batch)
             or h.bases_preserved + h.bases_repaired > h.promotion_updates
             or h.cuts_appended != r.cuts_added
-            or h.cuts_deleted != r.cuts_retired
+            or h.cuts_deleted != deleted
             or r.cut_pool_size != retained
-            or installed.intersection(r.promoted_atoms)
+            or installed.intersection(edits)
+            or (batch and installed.union(batch) != names)
         ):
             raise RuntimeError("inconsistent native edits")
-        installed.update(r.promoted_atoms)
+        installed.update(edits)
     if installed != names - {a.atom_id for a in model.oracle_atoms}:
         raise RuntimeError("inconsistent final formulation")
     if trace is not None:
@@ -327,6 +349,21 @@ def trial(arm, data, *, trace=None, record_sizes=False, choose=None):
     ):
         raise RuntimeError("unexpected promotion")
     extra = {}
+    if checkpoint is not None:
+        extra.update(
+            prefix_seconds=prefix,
+            checkpoint_seconds=decision,
+            assembly_seconds=assembly,
+            completed=len(completed),
+            prefix_promoted=sum(len(r.promotions) for r in reports[: checkpoint.step]),
+            prefix_rounds=sum(r.rounds for r in reports[: checkpoint.step]),
+            prefix_cuts=sum(r.cuts_added for r in reports[: checkpoint.step]),
+            prefix_events=" ".join(
+                f"{i}:{p.atom_id}@{p.round_number}"
+                for i, report in enumerate(reports[: checkpoint.step], 1)
+                for p in report.promotions
+            ),
+        )
     if choose is not None:
         extra["decision_seconds"] = decision_seconds
     if record_sizes:

@@ -77,6 +77,8 @@ This is an exploratory bound on the recorded medians for two policies
 with equally weighted continuations. It includes timing noise. A rule
 using only the first LP has to make the same choice for both. A policy
 that can observe the update process or change course has more options.
+The [checkpoint experiment](revisit.md) measures the value of revisiting
+the choice after solve three.
 
 ### Effect of the update size
 

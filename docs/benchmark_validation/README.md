@@ -2,6 +2,10 @@
 
 ## Development version
 
+The [checkpoint study](budget/revisit.md) tests whether the first two
+updates help decide when to compile the remaining budgeted LP rows.
+It compares paths with identical early histories and different futures.
+
 The [initial LP strategy experiment](budget/initial_plan.md) tests whether
 the size of a full counterpart predicts when to compile up front on new
 problem sizes, allocation models and procurement models.

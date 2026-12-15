@@ -123,7 +123,7 @@ def measure(path, families, inputs, run, seeds):
                 print(f"Finished {index // block}/{seeds} seed blocks", flush=True)
 
 
-def validate_trial(row, data):
+def validate_trial(row, data, *, external_batches=0):
     """Check policy invariants, verification fields and native dimensions."""
     arm = row["arm"]
     m, n = data.nominal.shape
@@ -148,7 +148,10 @@ def validate_trial(row, data):
         and 0 <= retained <= cuts
         and len(ids) == len(first) == promoted - later
         and all(0 <= atom < m and 2 <= step <= extra_rounds for atom, step in first)
-        and len({step for _, step in first}) <= batches <= min(promoted, extra_rounds)
+        and len({step for _, step in first})
+        <= batches - external_batches
+        <= extra_rounds
+        and batches <= promoted
         and bool(batches) == bool(promoted)
         and bool(columns) == bool(promoted)
         and columns >= promoted
@@ -199,7 +202,7 @@ def paired(rows):
     return paired_design(rows, cases(), generate, orders, ARMS, validate_trial)
 
 
-def paired_design(rows, inputs, generate, orders, arms, validate):
+def paired_design(rows, inputs, generate, orders, arms, validate, *, fixed=FIXED):
     """Audit the shared controls before aggregating any repeated measurements."""
     groups = defaultdict(dict)
     expected = set(inputs)
@@ -232,7 +235,8 @@ def paired_design(rows, inputs, generate, orders, arms, validate):
             a: median(float(block[i, a]["total_seconds"]) for i in range(len(schedule)))
             for a in arms
         }
-        times["best_fixed"] = min(times[a] for a in FIXED)
+        if fixed:
+            times["best_fixed"] = min(times[a] for a in fixed)
         results[key] = times
     return results
 

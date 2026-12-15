@@ -308,12 +308,15 @@ class CompiledModel:
         *,
         promote: set[str] | None = None,
         pending: tuple[tuple[Scenario, Any], ...] = (),
+        promotion_reason: str | None = None,
     ) -> tuple[str, ...]:
         """Atomically publish authorized rewrites and any other cuts in this round.
 
         Recovery installs every remaining eligible plan and leaves cuts intact.
         Adaptive promotion replaces only selected rows and their scenario cuts.
-        Both paths use the original exact descriptions and compiler restrictions.
+        A between-solve promotion can supply its actual reason instead of
+        attributing it to a new violation. Both paths use the original
+        exact descriptions and compiler restrictions.
         """
         atoms_by_id = {atom.atom_id: atom for atom in self.oracle_atoms}
         plans = [
@@ -323,7 +326,9 @@ class CompiledModel:
         ]
         installed = tuple(atom.atom_id for atom, _ in plans)
         ids = set(installed)
-        if promote is not None and ids != promote:
+        if promote is not None and (
+            ids != promote or not promote.issubset(self._violation_counts)
+        ):
             raise ValueError("budget promotion requires an authorized exact rewrite")
         discard = {
             i
@@ -367,6 +372,8 @@ class CompiledModel:
                         "compiled an exact counterpart to recover an unbounded master; "
                         f"initial decision: {decision.reason}"
                     )
+                elif promotion_reason is not None:
+                    reason = f"{promotion_reason} (initially {decision.reason})"
                 else:
                     count = self._violation_counts[certificate.atom_id] + 1
                     reason = (
